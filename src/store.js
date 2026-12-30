@@ -21,10 +21,11 @@ module.exports=function store(file){
     setMsg:(c,m,d)=>S.mp.run(c,m,Date.now(),JSON.stringify(d)),
     delMsg:(c,m)=>S.md.run(c,m),
     byTok:t=>db.prepare("SELECT id FROM chat WHERE json_extract(data,'$.tok')=?").get(t)?.id,
+    boards:()=>db.prepare("SELECT id FROM chat WHERE json_extract(data,'$.board.id') IS NOT NULL").all().map(r=>r.id),
     chatsOf:u=>db.prepare('SELECT chat_id FROM user_chat WHERE user_id=?').all(u).map(r=>r.chat_id),
     tmp:()=>db.prepare(`SELECT chat_id,message_id FROM msg WHERE data LIKE '{"kind":"tmp"%'`).all(),
     clean:()=>S.old.run(Date.now()-30*864e5),
     use:c=>S.use.get(c,new Date().toISOString().slice(0,10)).n,
     move(a,b){db.exec('BEGIN');try{for(const t of['chat','user_chat','msg','usage'])db.prepare(`UPDATE OR REPLACE ${t} SET ${t==='chat'?'id':'chat_id'}=? WHERE ${t==='chat'?'id':'chat_id'}=?`).run(b,a);db.prepare("UPDATE msg SET data=json_set(data,'$.chat',?) WHERE json_extract(data,'$.chat')=?").run(b,a);db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
-      cache.delete(a);cache.delete(b);const r=S.get.get(b);if(r){const c=JSON.parse(r.data);c.id=b;for(const x of c.recs)delete x.card;cache.set(b,c);this.save(c)}},
+      cache.delete(a);cache.delete(b);const r=S.get.get(b);if(r){const c=JSON.parse(r.data);c.id=b;for(const x of c.recs)delete x.card;delete c.board;cache.set(b,c);this.save(c)}},
     close:()=>db.close()}};

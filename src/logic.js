@@ -142,6 +142,23 @@ function settle(net){
     // сначала пары с точным совпадением: так переводов меньше
     let x=d,y=c;for(const p of e)if(p[1]<0){const q=e.find(z=>z[1]===-p[1]);if(q){x=p;y=q;break}}
     const a=Math.min(-x[1],y[1]);out.push({from:x[0],to:y[0],amt:a});x[1]+=a;y[1]-=a}}
+// Долги по парам: вычитаются только встречные долги одной пары, через третьих людей ничего не перекидывается
+const pairKey=(a,b)=>a<b?a+'|'+b:b+'|'+a;
+const flatten=o=>Object.entries(o).filter(x=>x[1]).map(([k,v])=>{const[a,b]=k.split('|');return v>0?{from:a,to:b,amt:v}:{from:b,to:a,amt:-v}}).sort((x,y)=>y.amt-x.amt);
+// by: долги внутри каждого проекта ('' — без проекта), total: вместе, from: с какой записи без проекта началось после последнего расчёта в ноль.
+// Перевод без проекта гасит долги пары сначала без проекта, потом по проектам; когда вместе вышел ноль, закрываются все
+function ledger(recs,mem,cur,plan,secOf){
+  const D={},secs=[''],from={n:0,k:0};let bill=false;
+  const add=(s,q)=>{if(!secs.includes(s))secs.push(s);const k=pairKey(q.from,q.to),d=D[k]=D[k]||{};d[s]=(d[s]||0)+(q.from<q.to?q.amt:-q.amt)};
+  for(const r of recs){if(r.del)continue;const s=secOf(r.prj);if(s===''){from.n++;if(restOf(r)>0)bill=true}
+    if(r.kind==='pay'&&s===''){const k=pairKey(r.from,r.to),d=D[k]=D[k]||{};let f=r.from<r.to?-r.amt:r.amt;
+      if(Object.values(d).reduce((a,b)=>a+b,0)+f===0){for(const x in d)d[x]=0}
+      else{for(const x of secs)if(d[x]&&d[x]>0!==f>0){const t=Math.min(Math.abs(d[x]),Math.abs(f))*Math.sign(f);d[x]+=t;f-=t}if(f)d['']=(d['']||0)+f}
+      if(!bill&&!Object.values(D).some(d=>d['']))from.k=from.n}
+    else for(const q of settle(nets([r],mem,cur,plan)))add(s,q)}
+  const by={};for(const s of secs)by[s]=flatten(Object.fromEntries(Object.entries(D).map(([k,d])=>[k,d[s]||0])));
+  return{by,total:flatten(Object.fromEntries(Object.entries(D).map(([k,d])=>[k,Object.values(d).reduce((a,b)=>a+b,0)]))),from:from.k}}
+const pairs=(recs,mem,cur,plan)=>ledger(recs,mem,cur,plan,()=>'').total;
 // Проект в сообщении: «#баня», «новый проект баня» или просто название проекта в тексте
 function project(text,prj){
   const m=text.match(/#([\p{L}\d_-]{2,24})/u)||text.match(/(?:нов(?:ый|ом)\s+)?проект[е]?\s+([\p{L}\d_-]{2,24})/iu),same=(n,w)=>{const a=stem(norm(n).split(/\s+/)[0]),b=norm(w);return a.length>2&&b.startsWith(a)&&END.test(b.slice(a.length))};
@@ -239,4 +256,4 @@ function settleDraft(d,text){
   const said=nums(digits(text)).flatMap(n=>[n.v/100,n.v*10]);
   for(const q of d.items){const pay=q.paid.reduce((a,g)=>a+(g.amount||0)*(g.each&&g.names.length||1),0);if(pay&&q.amount&&!said.includes(q.amount)&&said.includes(q.amount-pay))q.amount-=pay}
   return d}
-module.exports={norm,stem,ME,PREP,ALL,who,nums,digits,parse,shares,payOf,paidSum,restOf,nets,payMap,settle,project,prjRecs,isCost,isDict,dictate,settleDraft};
+module.exports={norm,stem,ME,PREP,ALL,who,nums,digits,parse,shares,payOf,paidSum,restOf,nets,payMap,settle,ledger,pairs,project,prjRecs,isCost,isDict,dictate,settleDraft};
