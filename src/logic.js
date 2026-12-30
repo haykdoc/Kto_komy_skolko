@@ -145,19 +145,22 @@ function settle(net){
 // Долги по парам: вычитаются только встречные долги одной пары, через третьих людей ничего не перекидывается
 const pairKey=(a,b)=>a<b?a+'|'+b:b+'|'+a;
 const flatten=o=>Object.entries(o).filter(x=>x[1]).map(([k,v])=>{const[a,b]=k.split('|');return v>0?{from:a,to:b,amt:v}:{from:b,to:a,amt:-v}}).sort((x,y)=>y.amt-x.amt);
-// by: долги внутри каждого проекта ('' — без проекта), total: вместе, from: с какой записи без проекта началось после последнего расчёта в ноль.
+// by: долги внутри каждого проекта ('' — без проекта), total: вместе. paid: переводы по проектам, off: зачёт встречных долгов.
+// from: с какой записи без проекта считать заново: первый расход после того, как все рассчитались.
 // Перевод без проекта гасит долги пары сначала без проекта, потом по проектам; когда вместе вышел ноль, закрываются все
 function ledger(recs,mem,cur,plan,secOf){
-  const D={},secs=[''],from={n:0,k:0};let bill=false;
-  const add=(s,q)=>{if(!secs.includes(s))secs.push(s);const k=pairKey(q.from,q.to),d=D[k]=D[k]||{};d[s]=(d[s]||0)+(q.from<q.to?q.amt:-q.amt)};
-  for(const r of recs){if(r.del)continue;const s=secOf(r.prj);if(s===''){from.n++;if(restOf(r)>0)bill=true}
-    if(r.kind==='pay'&&s===''){const k=pairKey(r.from,r.to),d=D[k]=D[k]||{};let f=r.from<r.to?-r.amt:r.amt;
-      if(Object.values(d).reduce((a,b)=>a+b,0)+f===0){for(const x in d)d[x]=0}
-      else{for(const x of secs)if(d[x]&&d[x]>0!==f>0){const t=Math.min(Math.abs(d[x]),Math.abs(f))*Math.sign(f);d[x]+=t;f-=t}if(f)d['']=(d['']||0)+f}
-      if(!bill&&!Object.values(D).some(d=>d['']))from.k=from.n}
-    else for(const q of settle(nets([r],mem,cur,plan)))add(s,q)}
+  const D={},secs=[''],paid={'':[]};let bill=false,since=false,n=0,from=0;
+  const use=s=>{if(!secs.includes(s)){secs.push(s);paid[s]=[]}},add=(s,q)=>{const k=pairKey(q.from,q.to),d=D[k]=D[k]||{};d[s]=(d[s]||0)+(q.from<q.to?q.amt:-q.amt)};
+  for(const r of recs){if(r.del)continue;const s=secOf(r.prj);use(s);
+    if(s===''){if(r.kind!=='pay'){if(since&&!bill&&!Object.values(D).some(d=>d[''])){from=n;paid['']=[]}since=false;if(restOf(r)>0)bill=true}n++}
+    if(r.kind==='pay'&&s===''){since=true;const k=pairKey(r.from,r.to),d=D[k]=D[k]||{},up=r.from<r.to,put=(x,amt)=>paid[x].push({from:r.from,to:r.to,amt,ts:r.ts});
+      let f=up?-r.amt:r.amt;const zero=Object.values(d).reduce((a,b)=>a+b,0)+f===0;
+      for(const x of secs)if(f&&d[x]&&d[x]>0!==f>0){const t=Math.min(Math.abs(d[x]),Math.abs(f));d[x]+=t*Math.sign(f);f-=t*Math.sign(f);put(x,t)}
+      if(f){d['']=(d['']||0)+f;put('',Math.abs(f))}
+      if(zero)for(const x in d)if(d[x]){paid[x].push({off:true,amt:Math.abs(d[x]),ts:r.ts,...(d[x]>0===up?{from:r.from,to:r.to}:{from:r.to,to:r.from})});d[x]=0}}
+    else{if(r.kind==='pay')paid[s].push({from:r.from,to:r.to,amt:r.amt,ts:r.ts});for(const q of settle(nets([r],mem,cur,plan)))add(s,q)}}
   const by={};for(const s of secs)by[s]=flatten(Object.fromEntries(Object.entries(D).map(([k,d])=>[k,d[s]||0])));
-  return{by,total:flatten(Object.fromEntries(Object.entries(D).map(([k,d])=>[k,Object.values(d).reduce((a,b)=>a+b,0)]))),from:from.k}}
+  return{by,paid,from,total:flatten(Object.fromEntries(Object.entries(D).map(([k,d])=>[k,Object.values(d).reduce((a,b)=>a+b,0)])))}}
 const pairs=(recs,mem,cur,plan)=>ledger(recs,mem,cur,plan,()=>'').total;
 // Проект в сообщении: «#баня», «новый проект баня» или просто название проекта в тексте
 function project(text,prj){

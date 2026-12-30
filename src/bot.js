@@ -242,15 +242,17 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
 
   // ---- табло: одно сообщение, бот правит его на месте
   const LIM=3900;
-  function boardText(c){const g=ledger(c),R=live2(c),none={exp:0,due:0};
-    const S=[...c.prj.map(p=>p.id),''].map(id=>{const p=prj(c,id),l=R.filter(r=>p?r.prj===id:!prj(c,r.prj)).slice(p?0:g.from);return{p,exp:l.filter(r=>r.kind==='exp'),due:g.by[id]||[]}}).filter(x=>x.due.length||x.exp.length&&!x.p?.closed);
-    const some=c.prj.some(p=>S.some(x=>x.p===p));
-    const debts=(l,k)=>[...lines(c,l.slice(0,k),c.recs),...(l.length>k?[`…и ещё ${plural(l.length-k,'долг','долга','долгов')}`]:[])].join('\n');
-    const make=(n,k,m)=>{const o=S.slice(-m).map(({p,exp,due})=>{const hid=exp.slice(0,Math.max(0,exp.length-n)),show=n?exp.slice(-n):[],sum=l=>money(c,l.filter(r=>!debt(r)).reduce((a,r)=>a+r.amt,0));
-        return[`<b>${p?esc(p.name):some?'Без проекта':'Расходы'}</b>${exp.some(r=>!debt(r))?(p||some?', расходы ':': ')+sum(exp):''}`,...(hid.length?[`…${plural(hid.length,'запись','записи','записей')} раньше, все в «Истории»`]:[]),
-          ...show.map(r=>debt(r)?`• ${esc(r.title)}: ${nm(c,r.parts[0])} → ${nm(c,r.payer)}, ${money(c,r.amt)}`:`• ${esc(r.title)}: ${money(c,r.amt)}. ${paidBy(c,r)}`),...(some||due.length?['',debts(due,k)||'Все в расчёте.']:[])].join('\n')});
+  function boardText(c){const g=ledger(c),R=live2(c);
+    const S=[...c.prj.map(p=>p.id),''].map(id=>{const p=prj(c,id),l=R.filter(r=>p?r.prj===id:!prj(c,r.prj)).slice(p?0:g.from);return{p,exp:l.filter(r=>r.kind==='exp'),due:g.by[id]||[],paid:g.paid[id]||[]}}).filter(x=>x.due.length||(x.exp.length||x.paid.length)&&!x.p?.closed);
+    const some=c.prj.some(p=>S.some(x=>x.p===p)),sent=S.flatMap(x=>x.paid).reduce((a,q)=>a+(q.off?0:q.amt),0);
+    const tail=(l,n)=>n?l.slice(-n):[],early=(h,...w)=>h>0?[`…${plural(h,...w)} раньше, все в «Истории»`]:[];
+    const left=(l,k)=>l.length?`<i>Осталось</i>\n${[...lines(c,l.slice(0,k),c.recs),...(l.length>k?[`…и ещё ${plural(l.length-k,'долг','долга','долгов')}`]:[])].join('\n')}`:'Все в расчёте.';
+    const make=(n,k,m)=>{const o=S.slice(-m).map(({p,exp,due,paid})=>{const show=tail(exp,n),pn=tail(paid,Math.min(n,10)),cost=exp.filter(r=>!debt(r));
+        return[[`<b>${p?esc(p.name):some?'Без проекта':'Расходы'}</b>${cost.length?(p||some?', расходы ':': ')+money(c,cost.reduce((a,r)=>a+r.amt,0)):''}`,...early(exp.length-show.length,'запись','записи','записей'),
+          ...show.map(r=>debt(r)?`• ${esc(r.title)}: ${nm(c,r.parts[0])} → ${nm(c,r.payer)}, ${money(c,r.amt)}`:`• ${esc(r.title)}: ${money(c,r.amt)}. ${paidBy(c,r)}`)].join('\n'),
+          ...(paid.length?[['<i>Уже перевели</i>',...early(paid.length-pn.length,'перевод','перевода','переводов'),...pn.map(q=>`✓ ${nm(c,q.from)} → ${nm(c,q.to)}: ${money(c,q.amt)}, ${q.off?'зачёт встречного долга':day(q.ts)}`)].join('\n')]:[]),left(due,k)].join('\n\n')});
       if(S.length>m)o.unshift(`…${plural(S.length-m,'раздел','раздела','разделов')} раньше`);
-      if(some)o.push(`<b>Итого по всем проектам</b>\n${debts(g.total,k*2)||'Все в расчёте.'}`);else if(!g.total.length)o.push('Все в расчёте.');
+      if(some)o.push(`<b>Итого по всем проектам</b>\n${sent?`Уже перевели: ${money(c,sent)}\n\n`:''}${left(g.total,k*2)}`);else if(!S.length)o.push('Все в расчёте.');
       return'<b>Кто кому должен</b>\n\n'+o.join('\n\n')};
     let t='';for(const[n,k,m]of[[1e9,1e9,1e9],[15,1e9,1e9],[8,30,1e9],[4,15,1e9],[2,10,15],[0,5,10],[0,3,6]]){t=make(n,k,m);if(t.length<=LIM)break}return t}
   function boardView(c){const d=new Date(),body=boardText(c)+(c.board?.pin?'':'\n\nЗакрепите это сообщение: нажмите на него, удерживайте и выберите «Закрепить».');
@@ -300,7 +302,10 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     return null}
   // Разбор расхода или проекта. into — карточка, которую заменяем
   // «Мясо 2400 на всех, баня»: проект назван в конце после запятой, в название расхода он не входит
-  function tailProject(c,text){const m=text.match(/^([\s\S]*\d[\s\S]*?),\s*(?:проект\s+|в проекте\s+)?[«"]?([^,\d«»"]{2,40}?)[»"]?[.!\s]*$/iu);if(!m)return{text};const w=L.norm(m[2].trim());
+  function tailProject(c,text){
+    // «пластины на всех в каппы 3500»: «в каппы» тоже проект, а не часть названия
+    for(const z of text.matchAll(/(?<=^|\s)(?:в|во|для)\s+([\p{L}-]{3,40})(?=[\s,.!]|$)/giu)){const p=c.prj.find(p=>!p.closed&&!/\s/.test(p.name.trim())&&(L.norm(p.name)===L.norm(z[1])||L.project(z[1],[p]).id)),rest=(text.slice(0,z.index)+text.slice(z.index+z[0].length)).replace(/\s+/g,' ').trim();if(p&&/\p{L}{3,}/u.test(rest))return{text:rest,id:p.id}}
+    const m=text.match(/^([\s\S]*\d[\s\S]*?),\s*(?:проект\s+|в проекте\s+)?[«"]?([^,\d«»"]{2,40}?)[»"]?[.!\s]*$/iu);if(!m)return{text};const w=L.norm(m[2].trim());
     const p=c.prj.find(p=>!p.closed&&L.norm(p.name)===w)||(!/\s/.test(w)&&c.prj.find(p=>!p.closed&&L.project(w,[p]).id));return p?{text:m[1],id:p.id}:{text}}
   async function process(c,u,x,m,{project,into}={}){
     const me=ensure(c,u);if(!me)return whoami(c,u,{...x,project,into},m),true;db.save(c);
