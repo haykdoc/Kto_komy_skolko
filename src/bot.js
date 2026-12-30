@@ -5,32 +5,42 @@ const {cap,nameOk}=understand;
 const esc=s=>String(s).replace(/[&<>]/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[x]));
 const cut=(s,n)=>s.length>n?s.slice(0,n-1)+'…':s;
 const plural=(n,a,b,c)=>n+' '+(n%10===1&&n%100!==11?a:n%10>1&&n%10<5&&(n%100<10||n%100>20)?b:c);
-const COMMANDS=[['rashod','Записать расход или перевод, текстом или голосом'],['dolgi','Кто кому должен',true],['istoriya','Все записи, здесь же можно изменить',true],['proekt','Выбрать или создать проект',true],['uchastniki','Кто участвует, добавить человека',true]];
+const COMMANDS=[['rashod','Записать расход или перевод, текстом или голосом',true],['dolgi','Кто кому должен',true],['istoriya','Все записи, здесь же можно изменить',true],['proekt','Выбрать или создать проект',true],['uchastniki','Кто участвует, добавить человека',true]];
 const EX='Например: «Мясо 2300 на всех», «Петя оплатил баню 5000, без Марка» или «Перевёл Марку 500».';
 module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',limit=100,allowed=null,version='',log=console.error,fadeMs=18e4,noteMs=2e4}){
-  const send=(c,text,o={})=>tg.call('sendMessage',{chat_id:c.id,text,parse_mode:'HTML',link_preview_options:{is_disabled:true},...o});
+  // Группа, с которой человек работает из лички: записи общие, а ответы уходят ему. c.raw: сама группа
+  const via=(c,uid,th)=>new Proxy(c.raw||c,{get:(t,k)=>k==='id'?uid:k==='dm'?true:k==='raw'?t:k==='th'?th:t[k]});
+  const raw=c=>c.raw||c,topic=(c,m)=>c.dm?(c.th?{message_thread_id:c.th}:{}):thread(m);
+  const send=async(c,text,o={})=>{const s=await tg.call('sendMessage',{chat_id:c.id,text,parse_mode:'HTML',link_preview_options:{is_disabled:true},...o});
+    if(c.dm)db.setMsg(c.id,-s.message_id,{kind:'at',chat:c.raw.id,th:c.th});return s};
   const edit=(c,mid,v)=>tg.call('editMessageText',{chat_id:c.id,message_id:mid,text:v.text,parse_mode:'HTML',link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:v.kb||[]}});
   const del=(c,mid)=>tg.call('deleteMessage',{chat_id:c.id,message_id:mid}).catch(()=>{});
   const B=(text,d)=>({text:cut(text,60),callback_data:d}),grid=(l,n)=>{const o=[];for(let i=0;i<l.length;i+=n)o.push(l.slice(i,i+n));return o};
   const thread=m=>m.is_topic_message?{message_thread_id:m.message_thread_id}:{};
   // ---- ответы, которые видит один человек. Если Telegram их не принял, обычное сообщение, которое само исчезает
-  const fades=new Map(),fade=(c,mid)=>{clearTimeout(fades.get(mid));const t=setTimeout(()=>{fades.delete(mid);db.delMsg(c.id,mid);del(c,mid)},fadeMs);t.unref();fades.set(mid,t)};
+  const fades=new Map(),fade=(c,mid)=>{const k=c.id+':'+mid;clearTimeout(fades.get(k));const t=setTimeout(()=>{fades.delete(k);db.delMsg(c.id,mid);del(c,mid)},fadeMs);t.unref();fades.set(k,t)};
   for(const x of db.tmp())fade({id:x.chat_id},x.message_id);
   const isTmp=(c,m)=>!m.ephemeral_message_id&&db.msg(c.id,m.message_id)?.kind==='tmp',own=(c,m)=>!!m.ephemeral_message_id||isTmp(c,m);
-  const hideable=v=>[...(v.kb||[]),[B('Скрыть','hide')]];
+  const hideable=v=>(v.kb||[]).flat().some(b=>b.callback_data==='dno')?v.kb:[...(v.kb||[]),[B('Скрыть','hide')]];
+  const keyOf=(s,u)=>s.ephemeral_message_id?`e${s.ephemeral_message_id}:${u.id}`:s.message_id;
   const stat={ok:0,bad:0,plain:0,err:''}; // для /versiya: доходят ли личные ответы
   const quiet=(c,v,m,u,q)=>send(c,v.text,{...thread(m),ephemeral_message_parameters:{receiver_user_id:u.id,...(q&&{callback_query_id:q.id})},...(!q&&m.ephemeral_message_id&&{reply_parameters:{ephemeral_message_id:m.ephemeral_message_id}}),reply_markup:{inline_keyboard:hideable(v)}}).then(r=>{stat.ok++;return r},e=>{if(q||m.ephemeral_message_id){stat.bad++;stat.err=e.message;log('личный ответ:',e.message)}throw e});
   const temp=async(c,text,kb,m,u)=>{const s=await send(c,text,{...thread(m),...(m.message_id?{reply_parameters:{message_id:m.message_id,allow_sending_without_reply:true}}:{}),reply_markup:{inline_keyboard:kb}});db.setMsg(c.id,s.message_id,{kind:'tmp',uid:u.id});fade(c,s.message_id);return s};
   // Ответ на кнопку: лично в группе, иначе в личку. В общую ленту содержание не попадает, кроме вопроса «кто вы» (pub)
   async function whisper(c,v,m,u,q,pub){try{return await quiet(c,v,m,u,q)}catch{}
     if(pub)return temp(c,v.text,hideable(v),{...m,message_id:0},u);
-    try{const s=await send({id:u.id},`<b>${esc(c.title)}</b>\n\n${v.text}`);await tg.call('answerCallbackQuery',{callback_query_id:q.id,text:'Ответ отправил вам в личку'}).catch(()=>{});return s}
+    try{const s=await send(via(c,u.id,thread(m).message_thread_id),`<b>${esc(c.title)}</b>\n\n${v.text}`,{reply_markup:{inline_keyboard:v.kb||[]}});await tg.call('answerCallbackQuery',{callback_query_id:q.id,text:'Ответ отправил вам в личку'}).catch(()=>{});return s}
     catch{return tg.call('answerCallbackQuery',{callback_query_id:q.id,show_alert:true,text:'Не могу показать ответ только вам. Обновите Telegram или откройте личку с ботом и нажмите «Старт», потом повторите.'}).catch(()=>{})}}
   // Ответ на команду. Если приложение отправило её обычным сообщением, Telegram не даёт ответить лично, поэтому в ленту идёт только кнопка
   async function private_(c,name,m,u){if(!m.ephemeral_message_id)stat.plain++;const v=await VIEWS[name](c);
     try{return await quiet(c,v,m,u)}catch{return temp(c,'Нажмите, и ответ увидите только вы.',[[B('Показать','show:'+name)]],m,u)}}
-  const notes=new Map(); // правки из личного ответа: группа узнаёт о них одним сообщением
-  const noteLater=(c,r,o)=>{const k=c.id+':'+r.id;clearTimeout(notes.get(k));const t=setTimeout(()=>{notes.delete(k);if(r.del)return;const v=recView(c,r,'<b>Запись изменена</b>');send(c,v.text,{...o,reply_markup:{inline_keyboard:v.kb}}).catch(e=>log('ошибка:',e.message))},noteMs);t.unref();notes.set(k,t)};
+  // Группа видит короткую строку. Карточка записи одна: при правке она меняется, и приходит строка «Изменено»
+  const notes=new Map();
+  const card=(c,r)=>({text:short(c,r)+(r.del?'\n<b>Удалено</b>':''),kb:r.del?[[B('Вернуть запись','back:'+r.id)]]:[[B(r.kind==='pay'?'Изменить перевод':debt(r)?'Изменить долг':'Изменить расход','e:'+r.id),B('Кто кому должен','debts:0:new')]]});
+  async function post(c,r,o,v=card(c,r)){const s=await send(c,v.text,{...o,reply_markup:{inline_keyboard:v.kb}});r.card=s.message_id;db.save(c)}
+  async function changed(c,r,o){if(r.card)await edit(c,r.card,card(c,r)).catch(()=>{});const v=card(c,r);
+    return send(c,r.del?`Удалено: ${short(c,r)}`:`Изменено: ${short(c,r)}`,{...o,...((r.del||!r.card)&&{reply_markup:{inline_keyboard:v.kb}})})}
+  const noteLater=(c,r,o)=>{const k=c.id+':'+r.id;clearTimeout(notes.get(k));const t=setTimeout(()=>{notes.delete(k);if(!r.del)changed(c,r,o).catch(e=>log('ошибка:',e.message))},noteMs);t.unref();notes.set(k,t)};
   const day=ts=>new Date(ts).toLocaleDateString('ru-RU',{day:'numeric',month:'long',timeZone:tz});
   const nid=(c,p)=>p+(++c.seq).toString(36);
   const money=(c,v)=>{const a=Math.abs(v);return Math.floor(a/100).toString().replace(/\B(?=(\d{3})+$)/g,'\u00a0')+(a%100?','+String(a%100).padStart(2,'0'):'')+'\u00a0'+c.cur};
@@ -54,9 +64,9 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
   function join(c,u){const m={id:nid(c,'m'),name:free(c,cap(cleanName(u))),tg:u.id,...(u.username&&{un:u.username})};c.mem.push(m);return m.id}
   async function whoami(c,u,then,o,q){const l=loose(c);
     const ask=[...grid(l.map(m=>B(m.name,'iam:'+m.id)),3),[B('Меня нет в списке','iam:0')]];
-    if(q&&!then)return whisper(c,{text:'<b>Кто вы в списке?</b> Спрошу один раз.',kb:ask},q.message,u,q,true);
-    const s=await send(c,`<a href="tg://user?id=${u.id}">${esc(u.first_name||'Участник')}</a>, кто вы в списке? Спрошу один раз.`,{...o,reply_markup:{inline_keyboard:ask}});
-    db.setMsg(c.id,s.message_id,{kind:'iam',uid:u.id,then})}
+    if(q&&!then&&!c.dm)return whisper(c,{text:'<b>Кто вы в списке?</b> Спрошу один раз.',kb:ask},q.message,u,q,true);
+    const s=await say(c,o,`${c.dm||o.q||o.ephemeral_message_id?'<b>Кто вы в списке?</b>':`<a href="tg://user?id=${u.id}">${esc(u.first_name||'Участник')}</a>, кто вы в списке?`} Спрошу один раз.`,{reply_markup:{inline_keyboard:ask}});
+    db.setMsg(c.id,keyOf(s,u),{kind:'iam',uid:u.id,then})}
   function addPeople(c,text,guest){const ok=[],bad=[];
     for(const w of text.split(/[,;\n]|\s+и\s+|\s+/).map(x=>x.trim()).filter(Boolean)){const n=cap(w);
       const old=c.mem.find(m=>L.norm(m.name)===L.norm(n));if(old){if(old.gone){old.gone=false;old.guest=!!guest}else if(!guest)old.guest=false;ok.push(old.id);continue}
@@ -96,18 +106,37 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     bind(k,t);return{id:rename(c,k,name)}}
   const fromBtn=c=>{if(!c.tok){c.tok=randomBytes(9).toString('hex');db.save(c)}return{text:'Добавить из контактов',url:`https://t.me/${username}?start=add_${c.tok}`}};
   const added=new Map(); // группа узнаёт о добавленных одним сообщением
-  function tellAdded(c,id){const a=added.get(c.id)||{ids:new Set()};a.ids.add(id);clearTimeout(a.t);a.t=setTimeout(()=>{added.delete(c.id);send(c,`В списке: ${list(c,[...a.ids])}.`,{reply_markup:{inline_keyboard:[[B('Кто участвует','mem')]]}}).catch(e=>log('ошибка:',e.message))},noteMs);a.t.unref();added.set(c.id,a)}
-  async function dm(m){const id=m.chat.id,txt=(t,kb)=>send({id},t,kb&&{reply_markup:{inline_keyboard:kb}}),tok=(m.text||'').match(/^\/start add_(\w+)/);
-    if(/^\/versiya/.test(m.text||''))return txt(`Версия: ${esc(version||'неизвестна')}\n\nС последнего запуска:\nличных ответов показано: ${stat.ok}\nне принято Telegram: ${stat.bad}${stat.err?`, последняя причина: ${esc(cut(stat.err,300))}`:''}\nкоманд пришло обычным сообщением: ${stat.plain}`);
-    if(tok){const g=db.byTok(tok[1]);if(!g||!okChat(g))return txt('Ссылка устарела. Отправьте в группе /uchastniki и нажмите «Добавить из контактов» ещё раз.');
-      db.setMsg(id,0,{kind:'dm',chat:g});return txt(`Добавляю людей в группу «${esc(db.chat(g).title)}».\n\n1. Нажмите скрепку и выберите «Контакт».\n2. Выберите друга и отправьте.\n\nМожно прислать нескольких по очереди. Имя возьму такое, как у вас в телефоне. Номер бот не сохраняет.`)}
-    if(!m.contact)return/^\/(start|help)/.test(m.text||'')?txt('Я считаю расходы в групповых чатах. Добавьте меня в группу с друзьями, и я расскажу, что делать.',[[{text:'Добавить в группу',url:`https://t.me/${username}?startgroup=1`}]]):undefined;
-    const st=db.msg(id,0);if(!st)return txt('Не знаю, в какую группу добавить. Отправьте в группе /uchastniki и нажмите «Добавить из контактов».');
-    const c=db.chat(st.chat),k=m.contact,name=phoneName(k);if(!name)return txt(`Не смог взять имя «${esc(cut(k.first_name||'',40))}»: нужно слово из букв. Переименуйте контакт и пришлите ещё раз.`);
-    const un=k.user_id&&await tg.call('getChatMember',{chat_id:c.id,user_id:k.user_id}).then(x=>x?.user?.username,()=>undefined),t=k.user_id?{user:{id:k.user_id,first_name:name,username:un},un}:{};
-    const r=fromPhone(c,t,name);
-    if(r.ask){const q=await txt(`<b>${esc(cap(name))}: кто это в списке?</b>\nЕсли выбрать имя, дальше буду показывать «${esc(cap(name))}», долги сохранятся.`,[...grid(loose(c).map(m=>B(m.name,'ct:'+m.id)),3),[B('Новый человек','ct:new')]]);db.setMsg(id,q.message_id,{kind:'ct',chat:c.id,t,name});return}
-    return dmDone(c,r,k.user_id,txt)}
+  function tellAdded(c,id){c=raw(c);const a=added.get(c.id)||{ids:new Set()};a.ids.add(id);clearTimeout(a.t);a.t=setTimeout(()=>{added.delete(c.id);send(c,`В списке: ${list(c,[...a.ids])}.`,{reply_markup:{inline_keyboard:[[B('Кто участвует','mem')]]}}).catch(e=>log('ошибка:',e.message))},noteMs);a.t.unref();added.set(c.id,a)}
+  const goneFrom=(c,uid)=>c.mem.some(m=>m.tg===uid&&m.gone),groups=uid=>db.chatsOf(uid).filter(g=>okChat(g)&&db.chat(g).mem.some(m=>m.tg===uid&&!m.gone));
+  const startUrl=p=>`https://t.me/${username}?start=${p}`,tokOf=c=>{fromBtn(c);return c.tok};
+  const rashodBtn=(c,m)=>({text:'Записать расход',url:startUrl(`r_${tokOf(c)}${m?.is_topic_message?'_'+m.message_thread_id:''}`)});
+  const askNew=c=>prompt(c,`Группа «${esc(c.title)}». Напишите или надиктуйте расход.\n\n${EX}`,{what:'new'},{hint:'Мясо 2300 на всех'});
+  const pickGroup=uid=>({text:'<b>Какая группа?</b>',kb:groups(uid).slice(0,30).map(g=>[B(db.chat(g).title||'Группа','dg:'+g)])});
+  async function dm(m){const id=m.chat.id,u=m.from,T=m.text||'',txt=(t,kb)=>send({id},t,kb&&{reply_markup:{inline_keyboard:kb}}),tok=T.match(/^\/start (add|r)_([0-9a-z]+)(?:_(\d+))?$/);
+    if(/^\/versiya/.test(T))return txt(`Версия: ${esc(version||'неизвестна')}\n\nС последнего запуска:\nличных ответов показано: ${stat.ok}\nне принято Telegram: ${stat.bad}${stat.err?`, последняя причина: ${esc(cut(stat.err,300))}`:''}\nкоманд пришло обычным сообщением: ${stat.plain}`);
+    const open=(g,th)=>{db.setMsg(id,0,{kind:'dm',chat:g,th});const c=via(db.chat(g),id,th);seen(c,u);return c};
+    if(tok){const g=db.byTok(tok[2]);const out=g&&await tg.call('getChatMember',{chat_id:g,user_id:id}).then(x=>/^(left|kicked)$/.test(x?.status),()=>false);if(!g||!okChat(g)||out||goneFrom(db.chat(g),id))return txt('Ссылка устарела. Вернитесь в группу и вызовите бота ещё раз.');const c=open(g,+tok[3]||undefined);if(tok[1]==='r')return askNew(c);
+      return txt(`Добавляю людей в группу «${esc(c.title)}».\n\n1. Нажмите скрепку и выберите «Контакт».\n2. Выберите друга и отправьте.\n\nМожно прислать нескольких по очереди. Имя возьму такое, как у вас в телефоне. Номер бот не сохраняет.`)}
+    if(T==='/start q'){const p=db.msg(id,'q');if(!p||goneFrom(db.chat(p.chat),id))return txt('Вопрос устарел. Нажмите кнопку в группе ещё раз.');return prompt(open(p.chat,p.th),p.text,p.data,{hint:p.hint})}
+    let st=db.msg(id,0);if(st&&(!okChat(st.chat)||goneFrom(db.chat(st.chat),id)))st=null;if(!st){const g=groups(id);if(g.length>1&&!/^\/(start|help)/.test(T)){const v=pickGroup(id);return txt(v.text+'\nВыберите, потом отправьте ещё раз.',v.kb)}if(g[0])st={kind:'dm',chat:g[0]}}
+    if(!st)return txt(m.contact?'Не знаю, в какую группу добавить. Отправьте в группе /uchastniki и нажмите «Добавить из контактов».':'Я считаю расходы в групповых чатах. Добавьте меня в группу с друзьями, и я расскажу, что делать.',m.contact?undefined:[[{text:'Добавить в группу',url:`https://t.me/${username}?startgroup=1`}]]);
+    const c=st.ask?via(db.chat(st.chat),id,st.th):open(st.chat,st.th);if(m.contact)return contact(c,m,txt);
+    const cm=T.match(/^\/([a-z_]+)(?:@\w+)?\s*([\s\S]*)$/i),q=cm?.[1].toLowerCase(),arg=cm?.[2].trim();
+    if(q==='start'||q==='help'){const many=groups(id).length>1;return txt(`Пишите или диктуйте расходы прямо сюда, в группу «${esc(c.title)}» придёт короткий итог.\n\n${EX}`,[...(many?[[B('Другая группа','dgrp')]]:[]),[{text:'Добавить в группу',url:`https://t.me/${username}?startgroup=1`}]])}
+    if(q==='gruppa'){const v=pickGroup(id);return txt(v.text,v.kb)}
+    if(q&&Object.hasOwn(VIEWS,q)&&!arg){const v=await VIEWS[q](c);return send(c,v.text,{reply_markup:{inline_keyboard:v.kb}})}
+    if(q==='rashod'&&!arg)return askNew(c);if(q==='uchastniki')return addReply(c,m,arg);
+    if(q==='rashod'||q==='proekt')return process(c,u,{text:arg.slice(0,2000)},m,{project:q==='proekt'});
+    if(q)return txt('Такой команды нет. Чтобы записать расход, просто напишите его.');
+    // Ответ на вопрос бота: явный или следующее сообщение после вопроса
+    const rid=m.reply_to_message?.message_id||(Date.now()-(st.askAt||0)<6e5?st.ask:0),p=rid&&db.msg(id,rid);
+    if(p?.kind==='ask'){const at=db.msg(id,-rid),k=at&&!goneFrom(db.chat(at.chat),id)?via(db.chat(at.chat),id,at.th):c;return answered(k,m,p,rid)}
+    const x=await getText(c,m);if(x)await process(c,u,x,m)}
+  async function contact(c,m,txt){const id=m.chat.id,g=raw(c),k=m.contact,name=phoneName(k);if(!name)return txt(`Не смог взять имя «${esc(cut(k.first_name||'',40))}»: нужно слово из букв. Переименуйте контакт и пришлите ещё раз.`);
+    const un=k.user_id&&await tg.call('getChatMember',{chat_id:g.id,user_id:k.user_id}).then(x=>x?.user?.username,()=>undefined),t=k.user_id?{user:{id:k.user_id,first_name:name,username:un},un}:{};
+    const r=fromPhone(g,t,name);
+    if(r.ask){const q=await txt(`<b>${esc(cap(name))}: кто это в списке?</b>\nЕсли выбрать имя, дальше буду показывать «${esc(cap(name))}», долги сохранятся.`,[...grid(loose(g).map(m=>B(m.name,'ct:'+m.id)),3),[B('Новый человек','ct:new')]]);db.setMsg(id,q.message_id,{kind:'ct',chat:g.id,t,name});return}
+    return dmDone(g,r,k.user_id,txt)}
   const dmDone=(c,r,linked,txt)=>{if(r.bad)return txt(esc(r.bad));db.save(c);tellAdded(c,r.id);return txt(`В списке: ${nm(c,r.id)}.${linked?'':' Аккаунт Telegram в контакте не указан, поэтому бот спросит этого человека, кто он, когда тот напишет сам.'} Можно прислать ещё контакт.`)};
   async function dmButton(q){const id=q.message.chat.id,mid=q.message.message_id,d=db.msg(id,mid);if(d?.kind!=='ct')return;const c=db.chat(d.chat),r=fromPhone(c,d.t,d.name,q.data.slice(3));
     if(!r.bad)db.delMsg(id,mid);return dmDone(c,r,!!d.t.user,t=>r.bad?send({id},t):edit({id},mid,{text:t}))}
@@ -119,14 +148,16 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
       g.forEach((x,j)=>{const r=tagged(c,x,n[j]);if(r.id)ok.push(r.id);else if(r.bad)bad.push(r.bad);else ask.push(x)})}
     return{ok:[...new Set(ok)],bad,ask}}
   const askTag=(c,d)=>({text:`<b>Кто это: ${tagName(d.q[0])}?</b>\n${d.q[0].user?`Выберите имя из списка, дальше буду показывать «${esc(cap(cleanName(d.q[0].user)))}».`:'У людей с ником Telegram не передаёт боту имя из телефона. Выберите имя здесь или пришлите контакт.'}`,kb:[...grid(loose(c).map(m=>B(m.name,'tag:'+m.id)),3),[B('Новый человек','tag:0')],...(d.q[0].user?[]:[[fromBtn(c)]])]});
-  const askName=(c,t,m,u)=>prompt(c,`как записать ${tagName(t)}? Имя одним словом.`,{what:'tagname',tag:t},{user:u,msg:m,hint:'Имя'});
-  async function askTags(c,q,m,u){while(q.length&&!loose(c).length){const t=q.shift();if(t.user){tagged(c,t);db.save(c)}else await askName(c,t,m,u)}
-    if(!q.length)return;const d={kind:'tag',q},v=askTag(c,d),s=await send(c,v.text,{...thread(m),reply_markup:{inline_keyboard:v.kb}});db.setMsg(c.id,s.message_id,d)}
+  const askName=(c,t,o)=>prompt(c,`как записать ${tagName(t)}? Имя одним словом.`,{what:'tagname',tag:t},{...o,hint:'Имя'});
+  // Следующий вопрос «кто это». Когда свободных имён нет: новый человек, а для ника нужно имя рядом
+  const tagStep=(c,q)=>{if(loose(c).length&&q.length)return askTag(c,{q});const no=[];for(const t of q.splice(0))if(t.user)tagged(c,t);else no.push(t);db.save(c);
+    return no.length?{text:`Напишите имя рядом с ником: ${no.map(t=>`<code>/uchastniki @${esc(t.un)} Имя</code>`).join(', ')}`,kb:[[fromBtn(c)]]}:null};
   async function addReply(c,m,text){const{ok,bad,ask}=addTagged(c,m,text);db.save(c);
+    if(ok.length&&(c.dm||m.ephemeral_message_id))for(const i of ok)tellAdded(c,i);
     if(ok.length||bad.length||!ask.length)await say(c,m,[ok.length?`В списке: ${list(c,ok)}.`:'',...bad.map(esc)].filter(Boolean).join('\n')||'Отметьте друзей через @ или напишите имена через запятую.',ok.length?{reply_markup:{inline_keyboard:[[B('Кто участвует','mem')]]}}:{});
-    if(ask.length)await askTags(c,ask,m,m.from);return!!(ok.length||ask.length)}
+    if(ask.length){const v=tagStep(c,ask);if(v){const s=await say(c,m,v.text,{reply_markup:{inline_keyboard:v.kb}});if(ask.length)db.setMsg(c.id,keyOf(s,m.from),{kind:'tag',q:ask})}}return!!(ok.length||ask.length)}
   const total=new Map();
-  async function people(c,note){let n=total.get(c.id);if(!n){n=await tg.call('getChatMemberCount',{chat_id:c.id}).then(x=>x-1,()=>0);total.set(c.id,n);setTimeout(()=>total.delete(c.id),6e5).unref()}
+  async function people(c,note){const g0=raw(c).id;let n=total.get(g0);if(!n){n=await tg.call('getChatMemberCount',{chat_id:g0}).then(x=>x-1,()=>0);total.set(g0,n);setTimeout(()=>total.delete(g0),6e5).unref()}
     const l=live(c),g=l.filter(m=>m.guest),a=l.filter(m=>!m.guest),z=loose(c);
     return{text:`${note?note+'\n\n':''}<b>Участники</b>\n${a.length?a.map(m=>nm(c,m.id)+(m.un?` <code>@${esc(m.un)}</code>`:'')).join('\n'):'Пока никого.'}${g.length?`\n\n<b>Не из чата</b>, только в своих проектах\n${g.map(m=>nm(c,m.id)).join('\n')}`:''}${n>a.length?`\n\nВ группе ${plural(n,'человек','человека','человек')}, в списке ${a.length}. Telegram не показывает боту, кто в группе, поэтому добавьте остальных: отметьте их через @ или впишите имена.`:''}${z.length?`\n\nБот пока не знает аккаунты: ${z.map(m=>nm(c,m.id)).join(', ')}. Нажмите «Добавить людей» и отметьте их через @. На долги это не влияет.`:''}`,
       kb:[[B('Я участвую','join')],[B('Добавить людей','memadd'),B('Изменить моё имя','myname')],[fromBtn(c)],...(l.length?[[B('Убрать человека','memrm')]]:[])]}}
@@ -147,6 +178,10 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     else if(r.parts.length){const s=r.amt?Object.values(L.shares(r,c.cur)):[],same=s.every(v=>v===s[0]);
       o.push(`${r.all?'Делим на всех':'Делим на выбранных'}${s.length?`, ${same?'':'примерно '}по ${money(c,s[0])}`:''}: ${list(c,r.parts,x)}`)}
     return o.join('\n')}
+  function short(c,r){const P=prj(c,r.prj),tail=(P?` Проект: ${esc(P.name)}.`:'')+(r.ok&&r.ok!==c.mem.find(m=>m.id===(r.payer||r.from))?.name?` Записано от: ${esc(r.ok)}.`:'');
+    if(r.kind==='pay')return`Перевод: ${nm(c,r.from)} → ${nm(c,r.to)}, <b>${money(c,r.amt)}</b>.${tail}`;if(debt(r))return`Долг: ${nm(c,r.parts[0])} → ${nm(c,r.payer)}, <b>${money(c,r.amt)}</b>.${tail}`;
+    const s=Object.values(L.shares(r,c.cur)),same=s.every(v=>v===s[0]),k=r.pays?Object.keys(r.pays).filter(i=>r.pays[i]>0):[],rest=L.restOf(r);
+    return`<b>${esc(r.title)}, ${money(c,r.amt)}.</b> ${r.pays?(k.length?'Оплачено: '+k.map(i=>nm(c,i)+' '+money(c,r.pays[i])).join(', '):'Пока не оплачено')+(rest>0?`, осталось ${money(c,rest)}`:''):'Оплата: '+nm(c,r.payer)}. ${r.custom?'Доли: '+r.parts.map(i=>nm(c,i)+' '+money(c,r.custom[i])).join(', '):`${r.all?'На всех':'Делим: '+list(c,r.parts)+','} ${same?'':'примерно '}по ${money(c,s[0]||0)}`}.${tail}`}
   const target=(c,i,recs=c.recs)=>i[0]==='#'?esc(recs.find(r=>r.id===i.slice(1))?.title||'Счёт')+' (оплатить)':null;
   const rows=(c,recs,plan,x=[],mem=[...c.mem,...x])=>L.settle(L.nets(recs,mem,c.cur,plan)).map(q=>`${nm(c,q.from,x)} → ${target(c,q.to,recs)||nm(c,q.to,x)}: <b>${money(c,q.amt)}</b>`);
   const fill=(c,d)=>{const base=d.mk?d.mk.parts:d.prj&&prj(c,d.prj)?prj(c,d.prj).parts:grp(c);
@@ -171,6 +206,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     kb.push([...(ready?[B(d.mk?'Создать проект':'Добавить','dyes')]:[]),B('Отмена','dno')]);
     const l=[B('Изменить текст','dtext')];if(!d.mk&&!d.pick&&c.prj.some(p=>!p.closed))l.push(B('Изменить проект','dpick'));kb.push(l);
     if(!d.mk&&!pays&&grp(c).length<2)kb.push([B('Я участвую','djoin')]);
+    if(c.dm){t+=`\n\nГруппа: ${esc(c.title)}`;if(groups(c.id).length>1)kb.push([B('Другая группа','dgrp')])}
     return{text:t,kb}}
   function recView(c,r,note){const P=prj(c,r.prj);
     return{text:`${note?note+'\n\n':''}${recLines(c,r)}${P?`\nПроект: ${esc(P.name)}`:''}\n${day(r.ts)}${r.ok?', подтверждение: '+esc(r.ok):''}${r.ed?', последняя правка: '+esc(r.ed):''}`,
@@ -192,7 +228,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     const Q=c.prj.filter(q=>!q.closed&&live2(c).some(r=>r.prj===q.id));
     if(Q.length)kb.push(...grid([B((p?'':'✓ ')+'Все вместе','debts:0'),...Q.slice(0,11).map(q=>B((p===q.id?'✓ ':'')+q.name,'debts:'+q.id))],2));
     return{text:t,kb}}
-  const paidView=(c,r)=>({text:`${recLines(c,r)}\nПодтверждение: ${esc(r.ok)}`,kb:[[B('Отменить перевод','undo:'+r.id),B('Кто кому должен','debts:0')]]});
+  const paidView=(c,r)=>({text:short(c,r),kb:[[B('Отменить перевод','undo:'+r.id),B('Кто кому должен','debts:0')]]});
   const PAGE=6;
   function histView(c,page,only){const all=live2(c).filter(r=>!only||r.kind==='pay').reverse(),n=Math.max(1,Math.ceil(all.length/PAGE));page=Math.min(Math.max(0,page),n-1);
     const l=all.slice(page*PAGE,page*PAGE+PAGE),x=only?1:0;
@@ -205,10 +241,15 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
       kb:[...grid(Q.map(p=>B((p.id===c.active?'✓ ':'')+p.name,'pr:'+p.id)),2),...(A?[[B('Записывать без проекта','pr:0')],[B('Добавить людей','pradd:'+A.id),B('Закрыть проект','prend:'+A.id)]]:[]),[B('Создать проект','prnew')]]}}
 
   // ---- вопросы с ответом
-  async function prompt(c,text,data,{reply,user,msg,hint}={}){
-    const s=await send(c,(user?`<a href="tg://user?id=${user.id}">${esc(uname(c,user))}</a>, `:'')+text,{...(msg?thread(msg):{}),...(reply?{reply_parameters:{message_id:reply,allow_sending_without_reply:true}}:{}),reply_markup:{force_reply:true,selective:true,input_field_placeholder:hint||'Текст или голосовое'}});
-    db.setMsg(c.id,s.message_id,{kind:'ask',...data})}
-  const say=(c,m,text,o)=>send(c,text,{...(m.message_id?{reply_parameters:{message_id:m.message_id,allow_sending_without_reply:true}}:{}),...thread(m),...o});
+  // Вопросы, на которые нужно ответить текстом, задаются в личке: кнопка открывает её, там нажимают «Старт»
+  async function prompt(c,text,data,{user,msg,hint,q}={}){
+    if(!c.dm){db.setMsg(user.id,'q',{kind:'pend',chat:c.id,th:thread(msg).message_thread_id,text,data,hint});
+      return tg.call('answerCallbackQuery',{callback_query_id:q.id,url:startUrl('q')}).then(()=>{q.told=true}).catch(e=>{log('ссылка:',e.message);return whisper(c,{text:'Ответьте боту в личке, в группе этого никто не увидит.',kb:[[{text:'Открыть личку',url:startUrl('q')}]]},msg,user,q,true)})}
+    const s=await send(c,cap(text),{reply_markup:{force_reply:true,input_field_placeholder:hint||'Текст или голосовое'}});
+    db.setMsg(c.id,s.message_id,{kind:'ask',...data});db.setMsg(c.id,0,{kind:'dm',chat:c.raw.id,th:c.th,ask:s.message_id,askAt:Date.now()})}
+  // Ответ туда, откуда спросили: в личку, лично в группе или, если иначе нельзя, в общую ленту
+  const say=async(c,m,text,o)=>{const q=m.q,kb=o?.reply_markup?.inline_keyboard||[];if(!c.dm&&(q||m.ephemeral_message_id))try{return await quiet(c,{text,kb},m,q?q.from:m.from,q)}catch{}
+    return send(c,text,{...(m.message_id&&!q?{reply_parameters:{message_id:m.message_id,allow_sending_without_reply:true}}:{}),...thread(m),...o})};
   const unknown=(c,m,un)=>say(c,m,`Не знаю, кто это: ${un.map(tagName).join(', ')}. Сначала добавьте в /uchastniki, потом отправьте ещё раз.`);
   async function getText(c,m){ // текст ответа; null, если уже сообщили об ошибке
     const N=named(c,m),t=N.text.trim();if(N.un.length){await unknown(c,m,N.un);return null}if(t)return{text:t.slice(0,2000)};
@@ -222,18 +263,18 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     return null}
   // Разбор расхода или проекта. into — карточка, которую заменяем
   async function process(c,u,x,m,{project,into}={}){
-    const me=ensure(c,u);if(!me)return whoami(c,u,{...x,project,into},thread(m)),true;db.save(c);
+    const me=ensure(c,u);if(!me)return whoami(c,u,{...x,project,into},m),true;db.save(c);
     let a=ask;if(ask&&db.use(c.id)>limit)a=null;
     if(a)tg.call('sendChatAction',{chat_id:c.id,action:'typing',...thread(m)}).catch(()=>{});
     const r=await understand({c,me,text:x.text,project,ask:a,log:e=>log('разбор:',e)});
-    if(r.err){const g=r.err==='none'?`${project?'Не нашёл здесь проекта':'Не нашёл здесь расхода или перевода'}${x.heard?`. Услышал: «${esc(cut(x.text,300))}»`:''}. ${project?'Напишите название, а можно сразу людей и цены.':EX}`:esc(r.err);await say(c,m,g+'\nОтветьте на то же сообщение ещё раз или отправьте команду заново.');return false}
+    if(r.err){const g=r.err==='none'?`${project?'Не нашёл здесь проекта':'Не нашёл здесь расхода или перевода'}${x.heard?`. Услышал: «${esc(cut(x.text,300))}»`:''}. ${project?'Напишите название, а можно сразу людей и цены.':EX}`:esc(r.err);await say(c,m,g+(c.dm?'':'\nОтправьте команду ещё раз.'));return false}
     const d={kind:'draft',text:x.text,heard:x.heard,by:me,project,recs:r.recs,people:r.people,rough:r.rough,strange:r.strange};
     if(r.mk){d.mk=r.mk;let k=2;const n=d.mk.name;while(c.prj.some(p=>!p.closed&&L.norm(p.name)===L.norm(d.mk.name)))d.mk.name=n+' '+k++}
     else{const q=L.project(x.text,c.prj);d.prj=q.id||c.active||null}
-    if(d.mk&&!d.recs.length&&!into){const p=commit(c,d,uname(c,u)).p;await say(c,m,`Проект «${esc(p.name)}» создан. Участвуют: ${list(c,p.parts)}. Новые расходы идут в него.`,{reply_markup:{inline_keyboard:[[B('Добавить людей','pradd:'+p.id),B('Все проекты','prlist')]]}});return true}
+    if(d.mk&&!d.recs.length&&!into){const p=commit(c,d,uname(c,u)).p,t=`Проект «${esc(p.name)}» создан. Участвуют: ${list(c,p.parts)}. Новые расходы идут в него.`;if(c.dm||m.ephemeral_message_id)await send(raw(c),t,topic(c,m));await say(c,m,t,{reply_markup:{inline_keyboard:[[B('Добавить людей','pradd:'+p.id),B('Все проекты','prlist')]]}});return true}
     const v=draftView(c,d);
     if(into){const old=db.msg(c.id,into);if(!old||old.done){await say(c,m,'Эта запись уже решена. Чтобы изменить её, откройте /istoriya');return true}db.setMsg(c.id,into,d);await edit(c,into,v)}
-    else{const s=await say(c,m,v.text,{reply_markup:{inline_keyboard:v.kb}});db.setMsg(c.id,s.message_id,d)}
+    else{const s=await say(c,m,v.text,{reply_markup:{inline_keyboard:v.kb}});db.setMsg(c.id,keyOf(s,u),d)}
     return true}
   function commit(c,d,by){fill(c,d);const map={};
     for(const p of d.people){const old=c.mem.find(m=>L.norm(m.name)===L.norm(p.name));if(old)old.gone=false;const m=old||{id:nid(c,'m'),name:free(c,p.name),guest:true};if(!old)c.mem.push(m);map[p.id]=m.id}
@@ -256,26 +297,26 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     pays(c,r,x,me){const s=sums(c,me,x.text);if(!s.o)return s.err||'Не нашёл сумм. Например: Глеб 7000, Петя 5000.';const t=Object.values(s.o).reduce((a,b)=>a+b,0);if(t>r.amt)return`Выходит ${money(c,t)}, а расход стоит ${money(c,r.amt)}. Проверьте суммы.`;r.pays=s.o;r.payer=Object.keys(s.o)[0]},
     bill(c,r,x,me){const s=sums(c,me,x.text),rest=L.restOf(r);let o=s.o;if(!o){if(s.err)return s.err;if(!/(вс[её]|полност|остат|осталь)/i.test(x.text)&&!s.names.length)return'Напишите, кто и сколько оплатил. Например: Марк 5000.';const l=s.names.length?s.names:[me],b=Math.floor(rest/l.length);o={};l.forEach((i,q)=>o[i]=b+(q<rest-b*l.length?1:0))}
       const t=Object.values(o).reduce((a,b)=>a+b,0);if(t>rest)return`Осталось оплатить ${money(c,rest)}, а выходит ${money(c,t)}. Проверьте сумму.`;r.pays={...L.payOf(r)};for(const i in o)r.pays[i]=(r.pays[i]||0)+o[i]}};
-  async function answered(c,m,p){ // ответ на вопрос бота
-    const pid=m.reply_to_message.message_id,done=()=>{db.delMsg(c.id,pid);return del(c,pid)};
+  async function answered(c,m,p,pid){ // ответ на вопрос бота
+    const done=()=>{db.delMsg(c.id,pid);return del(c,pid)};
     if(p.what==='people'&&!m.voice){if(await addReply(c,m,(m.text||m.caption||'').slice(0,2000)))await done();return}
     const x=await getText(c,m);if(!x)return;
-    if(p.what==='tagname'){const r=tagged(c,p.tag,x.text.split(/\s+/)[0]);if(r.bad)return say(c,m,esc(r.bad));db.save(c);await done();return say(c,m,`В списке: ${nm(c,r.id)}.`)}
+    if(p.what==='tagname'){const r=tagged(c,p.tag,x.text.split(/\s+/)[0]);if(r.bad)return say(c,m,esc(r.bad));db.save(c);await done();tellAdded(c,r.id);return say(c,m,`В списке: ${nm(c,r.id)}.`)}
     if(p.what==='new'||p.what==='project'||p.what==='text'){if(await process(c,m.from,x,m,{project:p.what==='project'||p.project,into:p.card}))await done();return}
     if(p.what==='name'){const n=cap(x.text.split(/\s+/)[0]);if(p.uid!==m.from.id)return;const old=c.mem.find(q=>q.tg===m.from.id);if(!nameOk(n))return say(c,m,'Имя одним словом, только буквы, от 2 до 20.');
       const twin=live(c).find(q=>q!==old&&!q.tg&&L.norm(q.name)===L.norm(n));if(twin&&old)merge(c,old,twin,m.from);else if(free(c,n,old?.id)!==n)return say(c,m,`Похожее имя уже есть. Напишите иначе, например ${esc(n)}К.`);else if(old)old.name=n;else c.mem.push({id:nid(c,'m'),name:n,tg:m.from.id});
       db.save(c);await done();return say(c,m,`Записал: ${esc(n)}.`)}
     if(p.what==='people'||p.what==='pradd'){const P=p.prj&&prj(c,p.prj),{ok,bad}=addPeople(c,x.text,!!P);if(P)for(const i of ok)if(!P.parts.includes(i))P.parts.push(i);db.save(c);
-      if(!ok.length)return say(c,m,bad.map(esc).join('\n')||'Напишите имена через запятую.');await done();
+      if(!ok.length)return say(c,m,bad.map(esc).join('\n')||'Напишите имена через запятую.');await done();for(const i of ok)tellAdded(c,i);
       const note=`Добавлены: ${list(c,ok)}.${bad.length?'\n'+bad.map(esc).join('\n'):''}`,t=P?note+`\nВ «${esc(P.name)}» участвуют: ${list(c,P.parts)}. Уже записанные расходы не изменились.`:note;return say(c,m,t,{reply_markup:{inline_keyboard:[[P?B('Все проекты','prlist'):B('Кто участвует','mem')]]}})}
-    const me=ensure(c,m.from);if(!me)return whoami(c,m.from,null,thread(m));db.save(c);
+    const me=ensure(c,m.from);if(!me)return whoami(c,m.from,null,m);db.save(c);
     if(p.what==='damt'){const d=db.msg(c.id,p.card),n=L.nums(L.digits(x.text))[0];if(!d||d.done)return done();if(!n)return say(c,m,'Не нашёл суммы. Напишите число, например 2300.');d.recs[p.i].amt=n.v;db.setMsg(c.id,p.card,d);await done();return edit(c,p.card,draftView(c,d))}
     if(p.what==='other'){const s=sums(c,me,x.text),t=L.digits(x.text),l=t.split(/[\s,;:.()→-]+/).map(w=>L.who(w,me,live(c))).filter(Boolean),n=L.nums(t)[0];const a=l[0],b=l.find(i=>i!==a);
       let from=a,to=b;const one=L.settle(L.nets(scoped(c,p.prj),c.mem,c.cur));if(!l.length&&n){const d=p.from?p:one.length===1?one[0]:null;if(d){from=d.from;to=d.to}}if(l.length&&!b&&a!==me){from=me;to=a}if(s.err&&!n||!n||!from||!to)return say(c,m,s.err||'Не понял. Напишите, кто, кому и сколько перевёл, например: Марк Глебу 500.');
-      const r={id:nid(c,'r'),kind:'pay',from,to,amt:n.v,ts:Date.now(),by:me,ok:uname(c,m.from),prj:p.prj||null};c.recs.push(r);db.save(c);await done();const v=paidView(c,r);return say(c,m,v.text,{reply_markup:{inline_keyboard:v.kb}})}
+      const r={id:nid(c,'r'),kind:'pay',from,to,amt:n.v,ts:Date.now(),by:me,ok:uname(c,m.from),prj:p.prj||null};c.recs.push(r);db.save(c);await done();const v=paidView(c,r);if(c.dm){await post(raw(c),r,topic(c,m),v);const w=debtsView(c,p.prj,'Перевод записан.');return say(c,m,w.text,{reply_markup:{inline_keyboard:w.kb}})}return say(c,m,v.text,{reply_markup:{inline_keyboard:v.kb}})}
     const r=rec(c,p.rec);if(!r||r.del){await done();return say(c,m,'Этой записи уже нет.')}
     const e=DONE[p.what](c,r,x,me);if(e)return say(c,m,e+' Ответьте на то же сообщение.');
-    r.ed=uname(c,m.from);db.save(c);await done();const v=recView(c,r,'<b>Изменено</b>');
+    r.ed=uname(c,m.from);db.save(c);await done();const v=recView(c,r,'<b>Изменено</b>');if(c.dm)await changed(raw(c),r,topic(c,m));
     return say(c,m,v.text,{reply_markup:{inline_keyboard:v.kb}})}
   function merge(c,a,b,u){ // a и b один человек: записи a переходят к b
     const I=i=>i===a.id?b.id:i,K=o=>{const z={};for(const k in o)z[I(k)]=(z[I(k)]||0)+o[k];return z};
@@ -297,7 +338,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
 
   // ---- события
   const VIEWS={dolgi:c=>debtsView(c,null),istoriya:c=>histView(c,0),proekt:c=>prjView(c),uchastniki:c=>people(c)};
-  const HELLO=`Привет! Я считаю общие расходы и показываю, кто кому должен.\n\nПереписку я не читаю. Вызывайте меня командой:\n/rashod — записать расход или перевод, текстом или голосом\n/dolgi — кто кому должен\n/istoriya — все записи, здесь же можно изменить\n/proekt — выбрать или создать проект\n/uchastniki — кто участвует, добавить людей через @\n\nОтветы на последние четыре команды видит только тот, кто спросил.`;
+  const HELLO=`Привет! Я считаю общие расходы и показываю, кто кому должен.\n\nПереписку я не читаю. Расходы пишите или диктуйте мне в личку, сюда придёт короткий итог. Команды:\n/rashod — записать расход или перевод, текстом или голосом\n/dolgi — кто кому должен\n/istoriya — все записи, здесь же можно изменить\n/proekt — выбрать или создать проект\n/uchastniki — кто участвует, добавить людей через @\n\nОтветы на команды видит только тот, кто спросил.`;
   const isGroup=ch=>ch.type==='group'||ch.type==='supergroup',okChat=id=>!allowed||allowed.includes(id);
   async function message(m){
     const ch=m.chat;if(!m.from||m.from.is_bot)return;
@@ -314,31 +355,40 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
         if(arg)return process(c,m.from,{text:arg.slice(0,2000)},m,{project});
         if(!project&&rp&&!rp.from?.is_bot&&(rp.text||rp.caption||rp.voice)){const x=await getText(c,{...rp,is_topic_message:m.is_topic_message});if(x)await process(c,rp.from,x,m);return}
         if(project)return show();
-        return prompt(c,`Напишите или надиктуйте расход. ${EX}`,{what:'new'},{reply:m.message_id,msg:m,hint:'Мясо 2300 на всех'})}
+        const kb=[[rashodBtn(c,m)]],t='Напишите или надиктуйте расход мне в личку. В группу придёт только короткий итог.';if(!m.ephemeral_message_id)stat.plain++;
+        try{return await quiet(c,{text:t,kb},m,m.from)}catch{return temp(c,t,kb,m,m.from)}}
       if(q==='dolgi'||q==='istoriya')return show();if(q==='uchastniki')return arg?addReply(c,m,(m.text||'').replace(/^\/\S+\s*/,'').slice(0,2000)):show();
-      if(q==='start'||q==='help')return send(c,HELLO,{...thread(m),reply_markup:{inline_keyboard:[[fromBtn(c)],[B('Добавить людей','memadd')],[B('Я участвую','join')]]}});
+      if(q==='start'||q==='help')return send(c,HELLO,{...thread(m),reply_markup:{inline_keyboard:[[rashodBtn(c,m)],[fromBtn(c)],[B('Добавить людей','memadd')],[B('Я участвую','join')]]}});
       return}
-    const p=m.reply_to_message&&db.msg(c.id,m.reply_to_message.message_id);if(p?.kind==='ask')return answered(c,m,p)}
+    const p=m.reply_to_message&&db.msg(c.id,m.reply_to_message.message_id);if(p?.kind==='ask')return answered(c,m,p,m.reply_to_message.message_id)}
   async function button(q){const m=q.message,u=q.from;let told=false;const tell=(text,alert)=>{told=true;return tg.call('answerCallbackQuery',{callback_query_id:q.id,...(text&&{text}),...(alert&&{show_alert:true})}).catch(()=>{})};
     try{
       if(m?.chat.type==='private'&&/^ct:/.test(q.data||''))return await dmButton(q);
-      if(!m||!isGroup(m.chat)||!okChat(m.chat.id))return;
-      const c=db.chat(m.chat.id,m.chat.title),mid=m.message_id,[a,x,y,z,w]=(q.data||'').split(':'),eid=m.ephemeral_message_id,tmp=isTmp(c,m),mine=!!eid||tmp,o={user:u,msg:m};seen(c,u);const who=uname(c,u);
+      const pm=m?.chat.type==='private';if(!m||!pm&&(!isGroup(m.chat)||!okChat(m.chat.id)))return;let c;
+      if(pm){const D=q.data||'',at=db.msg(m.chat.id,-m.message_id),st=db.msg(u.id,0);if(st?.ask)db.setMsg(u.id,0,{...st,ask:0}); // нажал кнопку: прежний вопрос больше не ждёт
+        if(D==='dgrp'){const v=pickGroup(u.id);return await edit({id:u.id},m.message_id,v)}
+        if(/^dg:/.test(D)){const g=+D.slice(3);if(!groups(u.id).includes(g))return await tell('Этой группы больше нет');db.setMsg(u.id,0,{kind:'dm',chat:g});const w=via(db.chat(g),u.id),d=db.msg(u.id,m.message_id);
+          if(d?.kind==='draft'&&!d.done){db.setMsg(u.id,-m.message_id,{kind:'at',chat:g});return await process(w,u,{text:d.text,heard:d.heard},{...m,from:u},{project:d.project,into:m.message_id})}
+          return await edit({id:u.id},m.message_id,{text:`Группа: ${esc(w.title)}. Пишите или диктуйте расходы сюда.`})}
+        if(!at||!okChat(at.chat)||goneFrom(db.chat(at.chat),u.id))return await tell('Кнопка устарела. Отправьте команду ещё раз.');c=via(db.chat(at.chat),u.id,at.th)}
+      else c=db.chat(m.chat.id,m.chat.title);
+      const mid=m.message_id,[a,x,y,z,w]=(q.data||'').split(':'),eid=m.ephemeral_message_id,tmp=isTmp(c,m),mine=!!eid||tmp,priv=mine||!!c.dm,K=eid?`e${eid}:${u.id}`:mid,o={user:u,msg:m,q},mq={...m,q,from:u};seen(c,u);const who=uname(c,u);
       const put=async v=>{if(!mine)return edit(c,mid,v);const z={...v,kb:hideable(v)};if(!eid){fade(c,mid);return edit(c,mid,z)}
         try{return await tg.call('editEphemeralMessageText',{chat_id:c.id,receiver_user_id:u.id,ephemeral_message_id:eid,text:z.text,parse_mode:'HTML',link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:z.kb}})}catch(e){log('личный ответ:',e.message);return whisper(c,v,m,u,q)}};
-      const view=v=>mine?put(v):whisper(c,v,m,u,q),tellAll=(text,kb=[])=>send(c,text,{...thread(m),reply_markup:{inline_keyboard:kb}});
+      const view=v=>c.dm&&y==='new'?send(c,v.text,{reply_markup:{inline_keyboard:v.kb}}):priv?put(v):whisper(c,v,m,u,q),G=raw(c),tp=topic(c,m),tellAll=(text,kb=[])=>send(G,text,{...tp,reply_markup:{inline_keyboard:kb}});
+      const close=()=>eid?tg.call('deleteEphemeralMessage',{chat_id:c.id,receiver_user_id:u.id,ephemeral_message_id:eid}).catch(()=>{}):del(c,mid);
       if(a==='show'){if(!Object.hasOwn(VIEWS,x))return;await whisper(c,await VIEWS[x](c),m,u,q);if(tmp&&db.msg(c.id,mid)?.uid===u.id){db.delMsg(c.id,mid);await del(c,mid)}return}
       if(a==='hide'){if(eid)return tg.call('deleteEphemeralMessage',{chat_id:c.id,receiver_user_id:u.id,ephemeral_message_id:eid}).catch(()=>{});db.delMsg(c.id,mid);return del(c,mid)}
-      if(a==='tag'){const d=db.msg(c.id,mid);if(d?.kind!=='tag')return tell('Уже выбрано');const t=d.q[0],k=x!=='0'&&c.mem.find(m=>m.id===x);
-        if(x!=='0'&&(!k||k.tg||k.un))return tell('Это имя уже занято',true);d.q.shift();db.setMsg(c.id,mid,d);
-        if(k){tagged(c,t,k.name);if(t.user)rename(c,k,phoneName(t.user))}else if(t.user){const r=byTag(c,t);if(!r)tagged(c,t,free(c,cap(cleanName(t.user))))}db.save(c);await tell(k?`${k.name}: запомнил`:undefined);
-        if(!k&&!t.user)await askName(c,t,m,u);
-        if(d.q.length&&loose(c).length)return edit(c,mid,askTag(c,d));db.delMsg(c.id,mid);await del(c,mid);return askTags(c,d.q,m,u)}
-      if(a==='join'){const i=ensure(c,u);db.save(c);if(!i)return whoami(c,u,null,thread(m),q);await tell(`Вы в списке: ${c.mem.find(m=>m.id===i).name}`);return mine&&put(await people(c))}
-      if(a==='iam'){const s=mine?{uid:u.id}:db.msg(c.id,mid);if(!s)return tell('Уже выбрано');if(s.uid!==u.id)return tell('Этот вопрос не вам',true);
+      if(a==='tag'){const d=db.msg(c.id,K);if(d?.kind!=='tag')return tell('Уже выбрано');const t=d.q[0],k=x!=='0'&&c.mem.find(m=>m.id===x);
+        if(x!=='0'&&(!k||k.tg||k.un))return tell('Это имя уже занято',true);d.q.shift();
+        if(k){tagged(c,t,k.name);if(t.user)rename(c,k,phoneName(t.user))}else if(t.user){const r=byTag(c,t);if(!r)tagged(c,t,free(c,cap(cleanName(t.user))))}db.save(c);const z=byTag(c,t);if(z)tellAdded(c,z.id);
+        if(!k&&!t.user)await askName(c,t,o);else await tell(z?`${z.name}: запомнил`:undefined);
+        const v=tagStep(c,d.q);if(d.q.length)db.setMsg(c.id,K,d);else db.delMsg(c.id,K);return v?put(v):close()}
+      if(a==='join'){const i=ensure(c,u);db.save(c);if(!i)return whoami(c,u,null,m,q);await tell(`Вы в списке: ${c.mem.find(m=>m.id===i).name}`);return priv&&put(await people(c))}
+      if(a==='iam'){const s=db.msg(c.id,K)||(mine?{uid:u.id}:null);if(!s)return tell('Уже выбрано');if(s.uid!==u.id)return tell('Этот вопрос не вам',true);
         if(!c.mem.some(m=>m.tg===u.id)){if(x==='0')join(c,u);else{const k=c.mem.find(m=>m.id===x);if(!k||k.tg||k.un)return tell('Это имя уже занято',true);link(c,k,u)}db.save(c)}
-        await tell(`Запомнил, вы ${uname(c,u)}`);if(mine)return put(await people(c));db.delMsg(c.id,mid);await del(c,mid);if(s.then)await process(c,u,{text:s.then.text,heard:s.then.heard},m,{project:s.then.project,into:s.then.into});return}
-      if(a==='memadd')return prompt(c,'отметьте друзей через @, можно сразу нескольких. Рядом можно написать имя, как их называть: @ник Петя, @ник Марк. Кого нет в Telegram, просто впишите по имени.',{what:'people'},{...o,hint:'@ник Петя, @ник Марк'});
+        await tell(`Запомнил, вы ${uname(c,u)}`);if(mine&&!s.then)return put(await people(c));db.delMsg(c.id,K);await close();if(s.then)await process(c,u,{text:s.then.text,heard:s.then.heard},c.dm?{...m,from:u}:mq,{project:s.then.project,into:s.then.into});return}
+      if(a==='memadd')return view({text:'<b>Добавить людей</b>\n\n<b>Из контактов:</b> имена будут как у вас в телефоне.\n\n<b>Через @:</b> отправьте в группе одной строкой\n<code>/uchastniki @ник Петя, @ник Марк</code>\n\n<b>Кого нет в Telegram:</b>\n<code>/uchastniki Паша</code>',kb:[[fromBtn(c)],[B('Кто участвует','mem')]]});
       if(a==='myname')return prompt(c,'как вас записать? Одно слово, так вас будут называть в расходах.',{what:'name',uid:u.id},{...o,hint:'Имя'});
       if(a==='memrm'){if(x){const k=c.mem.find(m=>m.id===x);if(!k||k.gone)return put(await people(c));const v=L.nets(live2(c),c.mem,c.cur)[x]||0;if(v)return tell(`Сначала закройте расчёт: ${k.name}, ${v<0?'осталось отдать':'осталось получить'} ${money(c,v)}`,true);k.gone=true;for(const p of c.prj)p.parts=p.parts.filter(i=>i!==x);db.save(c);await view(await people(c));return tellAll(`Из списка убрали: ${esc(k.name)}. Прошлые записи остались.`)}
         return view({text:'<b>Кого убрать из списка?</b>\nПрошлые записи останутся.',kb:[...grid(live(c).map(m=>B(m.name,'memrm:'+m.id)),3),[B('Назад','mem')]]})}
@@ -346,10 +396,10 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
       if(a==='debts')return view(debtsView(c,y==='new'?null:x));
       if(a==='pay'){const p=prj(c,w)?w:null,amt=+z;if(!L.settle(L.nets(scoped(c,p),c.mem,c.cur)).some(q=>q.from===x&&q.to===y&&q.amt===amt)){await tell('Долги уже изменились, показываю свежие');return view(debtsView(c,p))}
         const r={id:nid(c,'r'),kind:'pay',from:x,to:y,amt,ts:Date.now(),by:c.mem.find(m=>m.tg===u.id)?.id||null,ok:who,prj:p};c.recs.push(r);db.save(c);await tell('Перевод записан');
-        await view(debtsView(c,p));const v=paidView(c,r);return tellAll(v.text,v.kb)}
-      if(a==='undo'){const r=rec(c,x);if(r&&!r.del){r.del=true;r.ed=who;db.save(c)}return put(r?{text:`${recLines(c,r)}\n<b>Перевод отменён.</b> Подтверждение: ${esc(r.ed||who)}`,kb:[[B('Кто кому должен','debts:0')]]}:debtsView(c,null))}
+        await view(debtsView(c,p));return post(G,r,tp,paidView(c,r))}
+      if(a==='undo'){const r=rec(c,x);if(r&&!r.del){r.del=true;r.ed=who;db.save(c)}return put(r?{text:`${short(c,r)}\n<b>Отменён.</b> Подтверждение: ${esc(r.ed||who)}`,kb:[[B('Кто кому должен','debts:0')]]}:debtsView(c,null))}
       // Клавиатура с суммой открывается лично; если Telegram не смог, спрашиваем текстом
-      const openPad=async(st,ask)=>{const p={...st,s:'',n:(++padN).toString(36)};pads.set(c.id+':'+u.id,p);const v=padView(c,p);if(mine)return put(v);try{return await quiet(c,v,m,u,q)}catch{return ask()}};
+      const openPad=async(st,ask)=>{const p={...st,s:'',n:(++padN).toString(36)};pads.set(c.id+':'+u.id,p);const v=padView(c,p);if(mine||c.dm&&!st.mid)return put(v);if(c.dm)return send(c,v.text,{reply_markup:{inline_keyboard:v.kb}});try{return await quiet(c,v,m,u,q)}catch{return ask()}};
       const other=(from,to,p)=>openPad({op:'o',a:from,b:to,p},()=>prompt(c,`сколько перевели: ${nm(c,from)} → ${nm(c,to)}?`,{what:'other',prj:p,from,to},{...o,hint:'500'}));
       if(a==='other'){const p=prj(c,x)?x:null,l=L.settle(L.nets(scoped(c,p),c.mem,c.cur));return l.length===1?other(l[0].from,l[0].to,p):view(pickOther(c,p))}
       if(a==='ko')return other(x,y,prj(c,z)?z:null);
@@ -359,49 +409,48 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
         if(/^\d$/.test(y)){const[h,f]=p.s.split(',');if(f===undefined?h.length<8:f.length<2)p.s=(p.s==='0'?'':p.s)+y}else if(y==='c'){if(!p.s.includes(','))p.s=(p.s||'0')+','}else if(y==='x')p.s=p.s.slice(0,-1);
         if(y!=='ok'&&y!=='all'){if(p.busy)return;p.busy=true;try{let was;do{was=p.s;await put(padView(c,p))}while(p.s!==was&&pads.get(key)===p)}finally{p.busy=false}return}
         const r=p.r&&rec(c,p.r),v=y==='all'?(r?L.restOf(r):0):padVal(p.s);if(!v)return tell('Сначала наберите сумму');
-        const close=()=>eid?tg.call('deleteEphemeralMessage',{chat_id:c.id,receiver_user_id:u.id,ephemeral_message_id:eid}).catch(()=>{}):del(c,mid);
-        if(p.op==='o'){pads.delete(key);const z={id:nid(c,'r'),kind:'pay',from:p.a,to:p.b,amt:v,ts:Date.now(),by:c.mem.find(k=>k.tg===u.id)?.id||null,ok:who,prj:p.p||null};c.recs.push(z);db.save(c);await tell('Перевод записан');await put(debtsView(c,p.p));const w=paidView(c,z);return tellAll(w.text,w.kb)}
-        if(p.op==='d'){const d=db.msg(c.id,p.mid);pads.delete(key);if(d?.kind==='draft'&&!d.done&&d.recs[p.i]){d.recs[p.i].amt=v;db.setMsg(c.id,p.mid,d);await edit(c,p.mid,draftView(c,d))}return close()}
+        if(p.op==='o'){pads.delete(key);const z={id:nid(c,'r'),kind:'pay',from:p.a,to:p.b,amt:v,ts:Date.now(),by:c.mem.find(k=>k.tg===u.id)?.id||null,ok:who,prj:p.p||null};c.recs.push(z);db.save(c);await tell('Перевод записан');await put(debtsView(c,p.p));return post(G,z,tp,paidView(c,z))}
+        if(p.op==='d'){const d=db.msg(c.id,p.mid);pads.delete(key);if(d?.kind==='draft'&&!d.done&&d.recs[p.i]){d.recs[p.i].amt=v;db.setMsg(c.id,p.mid,d);if(p.mid===K)return put(draftView(c,d));await edit(c,p.mid,draftView(c,d))}return close()}
         if(!r||r.del){pads.delete(key);await tell('Этой записи уже нет');return close()}
         if(p.op==='a'){const e=DONE.amt(c,r,{v});if(e)return tell(e.replace(/\u00a0/g,' '),true)}
         else{const rest=L.restOf(r);if(v>rest)return tell(`Осталось оплатить ${money(c,rest)}`,true);r.pays={...L.payOf(r)};r.pays[p.a]=(r.pays[p.a]||0)+v}
-        pads.delete(key);r.ed=who;db.save(c);const w=recView(c,r,p.op==='a'?'<b>Сумма изменена</b>':`<b>Оплата внесена:</b> ${nm(c,p.a)}, ${money(c,v)}`);
-        if(p.mid){await edit(c,p.mid,w);return close()}
-        await put(p.op==='a'?recView(c,r):debtsView(c,null));return tellAll(w.text,w.kb)}
+        pads.delete(key);r.ed=who;db.save(c);if(p.mid)await edit(c,p.mid,recView(c,r,'<b>Сумма изменена</b>')),await close();else await put(p.op==='a'?recView(c,r,'<b>Сумма изменена</b>'):debtsView(c,null));return changed(G,r,tp)}
       if(a==='h')return view(histView(c,+x,y==='1'));
       if(a==='prlist')return view(prjView(c));
       if(a==='prnew')return prompt(c,'напишите название проекта или надиктуйте всё сразу: кто участвует, что сколько стоит и кто уже оплатил. Например: «Теннис в субботу. Участвуют я, Петя и новый участник Паша. Корт стоит 4000, Паша оплатил».',{what:'project'},{...o,hint:'Название или весь проект'});
       if(a==='pr'){const was=c.active;c.active=prj(c,x)?x:null;db.save(c);await view(prjView(c));return c.active!==was&&tellAll(c.active?`Новые расходы идут в «${esc(prj(c,x).name)}».`:'Новые расходы идут без проекта.')}
       if(a==='pradd'){const P=prj(c,x);return P&&prompt(c,`кого добавить в «${esc(P.name)}»? Можно и тех, кого нет в чате. Напишите имена через запятую.`,{what:'pradd',prj:x},{...o,hint:'Паша, Олег'})}
       if(a==='prend'){const P=prj(c,x);if(P){P.closed=true;if(c.active===x)c.active=null;db.save(c)}await view(prjView(c));return P&&tellAll(`Проект «${esc(P.name)}» закрыт. Записи и долги сохранились.`)}
-      if(a[0]==='d'&&a!=='del'){const d=db.msg(c.id,mid);if(!d||d.kind!=='draft'||d.done)return tell('Эта карточка уже закрыта');const keep=()=>{db.setMsg(c.id,mid,d);return put(draftView(c,d))};
-        if(a==='dno'){db.delMsg(c.id,mid);return put({text:`Не добавлено: ${d.recs.map(r=>r.kind==='pay'?'перевод':esc(r.title)).join(', ')||esc(d.mk?.name||'')}`})}
-        if(a==='dyes'){draftView(c,d);if(d.recs.some(r=>!r.amt||r.un||L.restOf(r)<0||r.kind==='exp'&&!r.parts.length))return keep();const s=commit(c,d,who);db.setMsg(c.id,mid,{kind:'draft',done:true});await tell('Записано');
-          if(s.recs.length===1&&!d.mk)return put(recView(c,s.recs[0],'<b>Записано</b>'));
-          return put({text:`<b>${d.mk?`Проект «${esc(s.p.name)}» создан`:'Записано'}</b>\n\n${s.recs.map(r=>recLines(c,r)).join('\n\n')}\n\nПодтверждение: ${esc(who)}`,kb:[...s.recs.slice(0,8).map(r=>[B('Изменить: '+r.title,'e:'+r.id)]),[B('Кто кому должен',`debts:${s.p?.id||0}:new`)]]})}
-        if(a==='dtext')return prompt(c,`пришлите исправленный текст целиком или надиктуйте заново. Сейчас, нажмите, чтобы скопировать:\n<code>${esc(d.text)}</code>`,{what:'text',project:d.project,card:mid},{...o,hint:'Исправленный текст'});
-        if(a==='damt')return d.recs[+x]&&openPad({op:'d',mid,i:+x,title:d.recs[+x].title},()=>prompt(c,`сколько стоит «${esc(d.recs[+x].title)}»?`,{what:'damt',card:mid,i:+x},{...o,hint:'2300'}));
+      if(a[0]==='d'&&a!=='del'){const d=db.msg(c.id,K);if(!d||d.kind!=='draft'||d.done)return tell('Эта карточка уже закрыта');const keep=()=>{db.setMsg(c.id,K,d);return put(draftView(c,d))};
+        if(a==='dno'){db.delMsg(c.id,K);if(!c.dm)return close();return put({text:`Не добавлено: ${d.recs.map(r=>r.kind==='pay'?'перевод':esc(r.title)).join(', ')||esc(d.mk?.name||'')}`})}
+        if(a==='dyes'){draftView(c,d);if(d.recs.some(r=>!r.amt||r.un||L.restOf(r)<0||r.kind==='exp'&&!r.parts.length))return keep();const s=commit(c,d,who),one=s.recs.length===1&&!d.mk;db.setMsg(c.id,K,{kind:'draft',done:true});await tell('Записано');
+          const v=one?card(c,s.recs[0]):{text:`${d.mk?`<b>Проект «${esc(s.p.name)}» создан.</b> Участвуют: ${list(c,s.p.parts)}.\n`:''}${s.recs.map(r=>short({...raw(c),prj:[]},{...r,ok:''})).join('\n')}\nЗаписано от: ${esc(who)}.`,kb:[...s.recs.slice(0,8).map(r=>[B('Изменить: '+r.title,'e:'+r.id)]),[B('Кто кому должен',`debts:${s.p?.id||0}:new`)]]};
+          if(!priv){if(one){s.recs[0].card=mid;db.save(c)}return put(v)}
+          if(c.dm)await put(one?recView(c,s.recs[0],'<b>Записано</b>'):{...v,text:'<b>Записано</b>\n\n'+v.text});else await close();
+          return one?post(G,s.recs[0],tp):tellAll(v.text,v.kb)}
+        if(a==='dtext')return prompt(c,`пришлите исправленный текст целиком или надиктуйте заново. Сейчас, нажмите, чтобы скопировать:\n<code>${esc(d.text)}</code>`,{what:'text',project:d.project,...(c.dm&&{card:mid})},{...o,hint:'Исправленный текст'}).then(()=>c.dm?0:(db.delMsg(c.id,K),close()));
+        if(a==='damt')return d.recs[+x]&&openPad({op:'d',mid:K,i:+x,title:d.recs[+x].title},()=>prompt(c,`сколько стоит «${esc(d.recs[+x].title)}»?`,{what:'damt',card:mid,i:+x},{...o,hint:'2300'}));
         if(a==='dwho'){const r=d.recs[+x];if(r?.un){r.pays={...(r.pays||(r.payer?{[r.payer]:r.amt}:{}))};r.pays[y]=(r.pays[y]||0)+r.un;r.payer=r.payer||y;delete r.un}return keep()}
         if(a==='dpick'){d.pick=true;return keep()}if(a==='dprj'){d.prj=prj(c,x)?x:null;d.pick=false;return keep()}
-        if(a==='djoin'){const i=ensure(c,u);db.save(c);if(!i)return whoami(c,u,null,thread(m),q);return keep()}
+        if(a==='djoin'){const i=ensure(c,u);db.save(c);if(!i)return whoami(c,u,null,m,q);return keep()}
         return}
-      const r=rec(c,x);if(!r)return tell('Этой записи уже нет');const mark=now=>{r.ed=who;db.save(c);if(mine&&!now)noteLater(c,r,thread(m))},both=async t=>{const v=recView(c,r,t);await put(v);if(mine)await tellAll(v.text,v.kb)};
+      const r=rec(c,x);if(!r)return tell('Этой записи уже нет');const mark=now=>{r.ed=who;db.save(c);if(priv&&!now)noteLater(G,r,tp)},both=async t=>{await put(priv?recView(c,r,t):card(c,r));if(priv)await changed(G,r,tp)};
       if(a==='back'){if(!r.del)return put(recView(c,r));r.del=false;mark(true);return both('<b>Запись возвращена</b>')}
       if(r.del)return put(recView(c,r,'<b>Запись удалена</b>'));
       if(a==='v')return put(recView(c,r));if(a==='del'){r.del=true;mark(true);return both('<b>Запись удалена</b>')}
       if(a==='bill')return L.restOf(r)>0?view({text:`<b>${esc(r.title)}: кто оплатил?</b>\nОсталось ${money(c,L.restOf(r))}`,kb:[...grid(live(c).map(k=>B(k.name,`kb:${x}:${k.id}`)),3),[B('Назад','debts:0')]]}):tell('Уже всё оплачено');
       if(a==='e'){const Q={amt:['напишите новую сумму.','2300'],title:['напишите новое название.','Название'],pays:['кто сколько внёс? Например: «Глеб 7000, Петя 5000» или «Глеб и Петя по 7000». Это заменит прежнюю оплату.','Глеб 7000, Петя 5000'],cust:[`сколько приходится на каждого? Всего ${money(c,r.amt)}. Например: Глеб 1200, Петя 800.`,'Глеб 1200, Петя 800']}[y];
         if(y==='amt')return openPad({op:'a',r:x,...(!mine&&{mid})},()=>prompt(c,Q[0],{what:y,rec:x},{...o,hint:Q[1]}));
-        return Q?prompt(c,Q[0],{what:y,rec:x},{...o,hint:Q[1]}):put(editView(c,r,y))}
+        return Q?prompt(c,Q[0],{what:y,rec:x},{...o,hint:Q[1]}):view(editView(c,r,y))}
       if(r.kind!=='exp')return;
       if(a==='p'){if(!c.mem.some(m=>m.id===y))return;r.payer=y;delete r.pays;delete r.plan;mark();return put(editView(c,r))}
       if(a==='t'){const l=r.parts.includes(y)?r.parts.filter(i=>i!==y):[...r.parts,y];if(!l.length)return tell('Должен остаться хотя бы один человек',true);if(!c.mem.some(m=>m.id===y))return;r.parts=l;r.all=false;delete r.custom;mark();return put(editView(c,r,'for'))}
       if(a==='j'){r.prj=prj(c,y)?y:null;mark();return put(editView(c,r))}
-    }finally{if(!told)await tell()}}
+    }finally{if(!told&&!q.told)await tell()}}
   async function member(e){const s=e.new_chat_member.status,was=e.old_chat_member.status;
     if(isGroup(e.chat)&&/^(left|kicked)$/.test(was)&&/^(member|administrator|restricted)$/.test(s)){
       if(!okChat(e.chat.id)){log(`бота добавили в чат ${e.chat.id} «${e.chat.title}», его нет в ALLOWED_CHATS`);return}
-      const c=db.chat(e.chat.id,e.chat.title);db.save(c);await send(c,HELLO+'\n\nДля начала добавьте людей. Из контактов: имена будут как у вас в телефоне. «Добавить людей»: отметить через @ или вписать. Или пусть каждый нажмёт «Я участвую».',{reply_markup:{inline_keyboard:[[fromBtn(c)],[B('Добавить людей','memadd')],[B('Я участвую','join')]]}})}}
+      const c=db.chat(e.chat.id,e.chat.title);db.save(c);await send(c,HELLO+'\n\nДля начала добавьте людей. Из контактов: имена будут как у вас в телефоне. «Добавить людей»: отметить через @ или вписать. Или пусть каждый нажмёт «Я участвую».',{reply_markup:{inline_keyboard:[[rashodBtn(c)],[fromBtn(c)],[B('Добавить людей','memadd')],[B('Я участвую','join')]]}})}}
   async function handle(u){try{if(u.message)await message(u.message);else if(u.callback_query)await button(u.callback_query);else if(u.my_chat_member)await member(u.my_chat_member)}catch(e){log('ошибка:',e.stack||e)}}
   return{handle,COMMANDS}};
 module.exports.COMMANDS=COMMANDS;

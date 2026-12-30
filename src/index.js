@@ -13,7 +13,7 @@ const log=(...a)=>console.log(new Date().toISOString(),...a);
   const bot=require('./bot')({tg,db,ask,hear,username:me.username,version,tz:E.TZ_NAME||'Europe/Moscow',limit:+E.DAILY_LIMIT||100,allowed:E.ALLOWED_CHATS?E.ALLOWED_CHATS.split(',').map(Number):null,log});
   await tg.call('deleteWebhook');
   await tg.call('setMyCommands',{commands:COMMANDS.map(([command,description,own])=>({command,description,...(own&&{is_ephemeral:true})})),scope:{type:'all_group_chats'}});
-  await tg.call('setMyCommands',{commands:[{command:'start',description:'Как добавить бота в группу'},{command:'versiya',description:'Какая версия работает'}],scope:{type:'all_private_chats'}});
+  await tg.call('setMyCommands',{commands:[...COMMANDS.map(([command,description])=>({command,description})),{command:'gruppa',description:'Выбрать группу'},{command:'versiya',description:'Какая версия работает'}],scope:{type:'all_private_chats'}});
   log(`@${me.username} работает, версия ${version||'?'}. Разбор фраз: ${ask?'ИИ':'простые правила'}. Голосовые: ${hear?'включены':'выключены'}.`);
   db.clean();setInterval(()=>db.clean(),864e5).unref();
   let offset=0,stop=false;const end=()=>{if(stop)process.exit(0);stop=true;setTimeout(()=>{db.close();process.exit(0)},3000)};process.on('SIGTERM',end);process.on('SIGINT',end);
