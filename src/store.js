@@ -25,6 +25,8 @@ module.exports=function store(file){
     chatsOf:u=>db.prepare('SELECT chat_id FROM user_chat WHERE user_id=?').all(u).map(r=>r.chat_id),
     tmp:()=>db.prepare(`SELECT chat_id,message_id FROM msg WHERE data LIKE '{"kind":"tmp"%'`).all(),
     clean:()=>S.old.run(Date.now()-30*864e5),
+    used:(c,day)=>db.prepare('SELECT n FROM usage WHERE chat_id=? AND day=?').get(c,day)?.n||0,
+    usedMonth:m=>db.prepare('SELECT COALESCE(SUM(n),0) n FROM usage WHERE day LIKE ?').get(m+'-%').n,
     use:c=>S.use.get(c,new Date().toISOString().slice(0,10)).n,
     move(a,b){db.exec('BEGIN');try{for(const t of['chat','user_chat','msg','usage'])db.prepare(`UPDATE OR REPLACE ${t} SET ${t==='chat'?'id':'chat_id'}=? WHERE ${t==='chat'?'id':'chat_id'}=?`).run(b,a);db.prepare("UPDATE msg SET data=json_set(data,'$.chat',?) WHERE json_extract(data,'$.chat')=?").run(b,a);db.exec('COMMIT')}catch(e){db.exec('ROLLBACK');throw e}
       cache.delete(a);cache.delete(b);const r=S.get.get(b);if(r){const c=JSON.parse(r.data);c.id=b;for(const x of c.recs)delete x.card;delete c.board;cache.set(b,c);this.save(c)}},

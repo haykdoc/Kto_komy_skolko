@@ -10,7 +10,7 @@ let version='';try{version=fs.readFileSync(path.join(__dirname,'../VERSION'),'ut
 const log=(...a)=>console.log(new Date().toISOString(),...a);
 (async()=>{
   let me;for(;;){try{me=await tg.call('getMe');break}catch(e){if(e.code===401||e.code===404){console.error('Telegram не принял токен. Проверьте TELEGRAM_TOKEN.');process.exit(1)}log('нет связи с Telegram, пробую снова:',e.message);await tg.sleep(5000)}}
-  const bot=require('./bot')({tg,db,ask,hear,username:me.username,version,tz:E.TZ_NAME||'Europe/Moscow',limit:+E.DAILY_LIMIT||100,allowed:E.ALLOWED_CHATS?E.ALLOWED_CHATS.split(',').map(Number):null,log});
+  const bot=require('./bot')({tg,db,ask,hear,username:me.username,version,tz:E.TZ_NAME||'Europe/Moscow',limit:+E.DAILY_LIMIT||100,monthLimit:+E.MONTH_LIMIT||500,allowed:E.ALLOWED_CHATS?E.ALLOWED_CHATS.split(',').map(Number):null,log});
   await tg.call('deleteWebhook');
   await tg.call('setMyCommands',{commands:COMMANDS.map(([command,description,own])=>({command,description,...(own&&{is_ephemeral:true})})),scope:{type:'all_group_chats'}});
   await tg.call('setMyCommands',{commands:[...COMMANDS.map(([command,description])=>({command,description})),{command:'gruppa',description:'Выбрать группу'},{command:'versiya',description:'Какая версия работает'}],scope:{type:'all_private_chats'}});

@@ -2,7 +2,7 @@
 const test=require('node:test'),A=require('node:assert/strict'),store=require('../src/store'),create=require('../src/bot'),L=require('../src/logic');
 const U={gleb:{id:1,first_name:'Gleb'},petya:{id:2,first_name:'Петя'},mark:{id:3,first_name:'Марк'}};
 const HIDDEN=/^\/(rashod|tablo|dolgi|istoriya|proekt|uchastniki)/;
-function world({ask,hear,limit,ephemeral=true,plain=false,fadeMs=1e6,noteMs=15,boardMs=3}={}){
+function world({ask,hear,limit,monthLimit,ephemeral=true,plain=false,fadeMs=1e6,noteMs=15,boardMs=3}={}){
   const db=store(':memory:'),sent=[],logs=[];let mid=100,uid=0,eid=0;const box=new Map(),qs=new Map();
   const tg={async call(k,b){ if(b.text!==undefined){A.ok(b.text.length>0&&b.text.length<4096,'длина');A.equal((b.text.match(/<b>/g)||[]).length,(b.text.match(/<\/b>/g)||[]).length);
       for(const r of b.reply_markup?.inline_keyboard||[])for(const x of r)A.ok(x.url||Buffer.byteLength(x.callback_data)<=64&&x.text,'кнопка '+x.callback_data)}
@@ -11,7 +11,7 @@ function world({ask,hear,limit,ephemeral=true,plain=false,fadeMs=1e6,noteMs=15,b
       if(b.reply_parameters)A.ok(b.reply_parameters.message_id>0);
       if(k==='editEphemeralMessageText'){const m=box.get('e'+b.ephemeral_message_id);A.ok(m);A.equal(m.to,b.receiver_user_id);Object.assign(m,{text:b.text,reply_markup:b.reply_markup})}if(k==='deleteEphemeralMessage')box.delete('e'+b.ephemeral_message_id);
       if(k==='sendMessage'){const m={message_id:++mid,...b};box.set(mid,m);return m}if(k==='editMessageText'){if(!box.has(b.message_id))throw Error('Bad Request: message to edit not found');Object.assign(box.get(b.message_id),{text:b.text,reply_markup:b.reply_markup})}if(k==='deleteMessage')box.delete(b.message_id);if(k==='answerCallbackQuery'&&b.url)W.url=b.url;if(k==='getChatMemberCount'){A.equal(b.chat_id,-5);return 6}if(k==='getChatMember'){if(b.user_id===404)throw Error('нет');return{status:b.user_id===66?'left':'member',user:{id:b.user_id,username:{55:'mark_k'}[b.user_id]}}}return true},file:async()=>Buffer.from('x')};
-  const bot=create({tg,db,ask,hear,limit,fadeMs,noteMs,boardMs,username:'raschet_bot',log:(...a)=>logs.push(a.join(' '))}),chat={id:-5,type:'supergroup',title:'Друзья'};
+  const bot=create({tg,db,ask,hear,limit,monthLimit,fadeMs,noteMs,boardMs,username:'raschet_bot',log:(...a)=>logs.push(a.join(' '))}),chat={id:-5,type:'supergroup',title:'Друзья'};
   const last=()=>[...box.values()].at(-1);var W={db,sent,logs,box,last,c:()=>db.chat(-5),
     async msg(u,text,o={}){const n=++mid;await bot.handle({message:{message_id:n,from:U[u],chat,text,...(ephemeral&&!plain&&HIDDEN.test(text||'')&&{message_id:0,ephemeral_message_id:++eid}),...o}});return last()},
     async reply(u,text,to=last(),o={}){return W.msg(u,text,{reply_to_message:{message_id:to.message_id,from:{is_bot:true}},...o})},
@@ -153,6 +153,11 @@ test('проект создаётся и пополняется в группе,
 test('«в каппы» это проект, а не часть названия',async()=>{const w=world();await w.setup();await w.msg('gleb','/proekt Каппы: Глеб, Петя');
   for(const t of['пластины на всех в каппы 3500','пластины 3500 в каппы на всех','пластины 3500 на всех, каппы']){const d=await w.msg('gleb','/rashod '+t);A.match(d.text,/<b>Пластины<\/b>: <b>3\u00a0500/,t);A.match(d.text,/Проект: Каппы/);A.match(d.text,/по 1\u00a0750/)}
   A.match((await w.msg('gleb','/rashod каппы 500 на всех')).text,/<b>Каппы<\/b>/);w.ok()});
+test('лимит на ИИ: в сутки на группу и в месяц на всех, дальше по простым правилам',async()=>{let n=0;const ask=async()=>{n++;return{kind:'expenses',items:[{title:'пицца',amount:100,paid:[{names:['Глеб']}],for:'all'}]}},hear=async()=>{n++;return'мясо 100'};
+  const w=world({ask,hear,monthLimit:3});await w.setup();n=0;w.db.use(-77);await w.msg('gleb','/rashod пицца 100');let m=await w.msg('gleb','/rashod пицца 100');A.equal(n,2);A.doesNotMatch(m.text,/Лимит/);
+  m=await w.msg('gleb','/rashod мясо 100 на всех');A.equal(n,2);A.match(m.text,/Лимит ИИ на этот месяц исчерпан, до 1 \S+ понимаю только текст\. Разобрал/);A.ok(w.btns(m).some(b=>b.text==='Добавить'));
+  await w.open('gleb',w.link());m=await w.dm('gleb',undefined,{voice:{file_id:'f',duration:3}});A.equal(n,2);A.match(m.text,/Лимит ИИ на этот месяц/);m=await w.dm('gleb','/versiya');A.match(m.text,/в этом месяце: 3 из 3/);
+  const d=world({ask,limit:1});await d.setup();n=0;await d.msg('gleb','/rashod пицца 100');m=await d.msg('gleb','/rashod мясо 100');A.equal(n,1);A.match(m.text,/на сегодня исчерпан/);w.ok()});
 test('табло: длинный список помещается в сообщение',async()=>{const w=world();await w.setup();for(let i=0;i<25;i++)w.c().recs.push({id:'y'+i,kind:'pay',from:w.name('Петя'),to:w.name('Глеб'),amt:10000,ts:Date.now(),prj:null});for(let i=0;i<60;i++)await w.msg('gleb','/proekt Поездка номер '+String.fromCharCode(1040+i%30)+'аба'+(i>29?'к':''));const c=w.c();let k=0;
   for(const p of c.prj)for(let i=0;i<6;i++)c.recs.push({id:'z'+k++,kind:'exp',title:'Очень длинное название расхода <&>',payer:c.mem[k%5].id,parts:c.mem.map(m=>m.id),all:true,amt:123400,ts:Date.now(),prj:p.id});
   await w.add('gleb','мясо 1000 на всех');A.ok(w.board().text.length<4096);A.match(w.board().text,/раньше/);A.match(w.board().text,/Уже перевели: /);A.match(w.board().text,/Итого по всем/);w.ok()});

@@ -7,7 +7,7 @@ const cut=(s,n)=>s.length>n?s.slice(0,n-1)+'…':s;
 const plural=(n,a,b,c)=>n+' '+(n%10===1&&n%100!==11?a:n%10>1&&n%10<5&&(n%100<10||n%100>20)?b:c);
 const COMMANDS=[['rashod','Записать расход или перевод: /rashod мясо 2300 на всех',true],['tablo','Табло: расходы и долги одним сообщением',true],['dolgi','Кто кому должен, отметить перевод',true],['istoriya','Все записи, здесь же можно изменить',true],['proekt','Выбрать или создать проект',true],['uchastniki','Кто участвует, добавить человека',true]];
 const EX='Например: «Мясо 2300 на всех», «Петя оплатил баню 5000, без Марка» или «Перевёл Марку 500».';
-module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',limit=100,allowed=null,version='',log=console.error,fadeMs=18e4,noteMs=2e4,boardMs=1500}){
+module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',limit=100,monthLimit=500,allowed=null,version='',log=console.error,fadeMs=18e4,noteMs=2e4,boardMs=1500}){
   const base=db;db={...base,save(c){base.save(c);touch(c.raw||c)}}; // после любой правки табло обновляется само
   // Группа, с которой человек работает из лички: записи общие, а ответы уходят ему. c.raw: сама группа
   const via=(c,uid,th)=>new Proxy(c.raw||c,{get:(t,k)=>k==='id'?uid:k==='dm'?true:k==='raw'?t:k==='th'?th:t[k]});
@@ -113,7 +113,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
   const askNew=c=>prompt(c,`Группа «${esc(c.title)}». Напишите или надиктуйте расход.\n\n${EX}`,{what:'new'},{hint:'Мясо 2300 на всех'});
   const pickGroup=uid=>({text:'<b>Какая группа?</b>',kb:groups(uid).slice(0,30).map(g=>[B(db.chat(g).title||'Группа','dg:'+g)])});
   async function dm(m){const id=m.chat.id,u=m.from,T=m.text||'',txt=(t,kb)=>send({id},t,kb&&{reply_markup:{inline_keyboard:kb}}),tok=T.match(/^\/start (add|r)_([0-9a-z]+)(?:_(\d+))?$/);
-    if(/^\/versiya/.test(T))return txt(`Версия: ${esc(version||'неизвестна')}\n\nС последнего запуска:\nличных ответов показано: ${stat.ok}\nне принято Telegram: ${stat.bad}${stat.err?`, последняя причина: ${esc(cut(stat.err,300))}`:''}\nкоманд пришло обычным сообщением: ${stat.plain}`);
+    if(/^\/versiya/.test(T))return txt(`Версия: ${esc(version||'неизвестна')}\n\nС последнего запуска:\nличных ответов показано: ${stat.ok}\nне принято Telegram: ${stat.bad}${stat.err?`, последняя причина: ${esc(cut(stat.err,300))}`:''}\nкоманд пришло обычным сообщением: ${stat.plain}${ask||hear?`\n\nЗапросов к ИИ в этом месяце: ${db.usedMonth(today().slice(0,7))} из ${monthLimit}`:''}`);
     const open=(g,th)=>{db.setMsg(id,0,{kind:'dm',chat:g,th});const c=via(db.chat(g),id,th);seen(c,u);return c};
     if(tok){const g=db.byTok(tok[2]);const out=g&&await tg.call('getChatMember',{chat_id:g,user_id:id}).then(x=>/^(left|kicked)$/.test(x?.status),()=>false);if(!g||!okChat(g)||out||goneFrom(db.chat(g),id))return txt('Ссылка устарела. Вернитесь в группу и вызовите бота ещё раз.');const c=open(g,+tok[3]||undefined);if(tok[1]==='r')return askNew(c);
       return txt(`Добавляю людей в группу «${esc(c.title)}».\n\n1. Нажмите скрепку и выберите «Контакт».\n2. Выберите друга и отправьте.\n\nМожно прислать нескольких по очереди. Имя возьму такое, как у вас в телефоне. Номер бот не сохраняет.`)}
@@ -200,7 +200,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     if(!d.mk&&!pays&&grp(c).length<2)t+='\n\nВ списке участников меньше двух человек. Пусть друзья нажмут «Я участвую», и расход разделится на всех.';
     if(d.strange)t+=`\n\n<b>Не знаю, кто это: ${d.strange.map(esc).join(', ')}.</b> Если это люди, добавьте их в /uchastniki и отправьте расход ещё раз.`;
     if(d.heard)t+=`\n\n<i>Распознано: ${esc(cut(d.text,600))}</i>`;
-    if(d.rough)t+='\n\nУмный разбор сейчас недоступен, понял по простым правилам. Проверьте внимательнее.';
+    if(d.over)t+=`\n\n${d.over} Разобрал по простым правилам, проверьте внимательнее.`;else if(d.rough)t+='\n\nУмный разбор сейчас недоступен, понял по простым правилам. Проверьте внимательнее.';
     d.recs.forEach((r,i)=>{if(!r.amt)kb.push([B(d.recs.length>1?'Вписать сумму: '+r.title:'Вписать сумму','damt:'+i)])});
     if(un>=0)kb.push(...grid([...live(c),...x].map(m=>B('Внёс: '+m.name,`dwho:${un}:${m.id}`)),2));
     if(d.pick)kb.push(...grid([...c.prj.filter(p=>!p.closed).map(p=>B((p.id===d.prj?'✓ ':'')+p.name,'dprj:'+p.id)),B((d.prj?'':'✓ ')+'Без проекта','dprj:0')],2));
@@ -278,6 +278,11 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     return{text:`${note?note+'\n\n':''}<b>Проекты</b>\n${Q.map(p=>{const s=live2(c).filter(r=>r.prj===p.id&&r.kind==='exp').reduce((a,r)=>a+r.amt,0);return`${p.id===c.active?'✓ ':''}${esc(p.name)}: ${s?money(c,s):'расходов нет'}, ${plural(p.parts.length,'участник','участника','участников')}`}).join('\n')||'Пока ни одного.'}\n\n${A?`Новые расходы идут в «${esc(A.name)}».`:'Новые расходы идут без проекта.'}${Q.length?' Нажмите название, чтобы выбрать.':''}`,
       kb:[...grid(Q.map(p=>B((p.id===c.active?'✓ ':'')+p.name,'pr:'+p.id)),2),...(A?[[B('Записывать без проекта','pr:0')],[B('Добавить людей','pradd:'+A.id),B('Закрыть проект','prend:'+A.id)]]:[]),[B('Создать проект','prnew')]]}}
 
+  // ---- лимит на ИИ: на группу в сутки и на все группы вместе в месяц. null: можно, запрос посчитан; иначе когда снова можно
+  const today=()=>new Date().toISOString().slice(0,10);
+  function spend(c){const id=raw(c).id,d=today();if(db.usedMonth(d.slice(0,7))>=monthLimit){const n=new Date(Date.UTC(+d.slice(0,4),+d.slice(5,7),1));return`Лимит ИИ на этот месяц исчерпан, до ${n.toLocaleDateString('ru-RU',{day:'numeric',month:'long',timeZone:'UTC'})} понимаю только текст.`}
+    if(db.used(id,d)>=limit)return'Лимит ИИ на сегодня исчерпан, до завтра понимаю только текст.';db.use(id);return null}
+
   // ---- вопросы с ответом
   // Вопрос, на который отвечают текстом, задаётся там же, где нажали. В группе он обращён к одному человеку и исчезает после ответа
   async function prompt(c,text,data,{user,msg,hint}={}){
@@ -295,7 +300,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     const v=m.voice;if(!v){await say(c,m,'Понимаю только текст и голосовые сообщения.');return null}
     if(!hear){await say(c,m,'Голосовые пока не подключены. Напишите то же самое текстом.');return null}
     if(v.duration>300){await say(c,m,'Голосовое длиннее пяти минут. Разделите его на части.');return null}
-    if(db.use(c.id)>limit){await say(c,m,'На сегодня лимит голосовых исчерпан. Напишите текстом.');return null}
+    const stop=spend(c);if(stop){await say(c,m,stop);return null}
     tg.call('sendChatAction',{chat_id:c.id,action:'typing',...thread(m)}).catch(()=>{});
     try{const x=(await hear(await tg.file(v.file_id),v.duration)).trim();if(x)return{text:x.slice(0,2000),heard:true};await say(c,m,'В голосовом не разобрал слов. Попробуйте ещё раз.')}
     catch(e){log('голос:',e.message);await say(c,m,'Не получилось распознать голосовое. Попробуйте ещё раз или напишите текстом.')}
@@ -309,12 +314,12 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     const p=c.prj.find(p=>!p.closed&&L.norm(p.name)===w)||(!/\s/.test(w)&&c.prj.find(p=>!p.closed&&L.project(w,[p]).id));return p?{text:m[1],id:p.id}:{text}}
   async function process(c,u,x,m,{project,into}={}){
     const me=ensure(c,u);if(!me)return whoami(c,u,{...x,project,into},m),true;db.save(c);
-    let a=ask;if(ask&&db.use(c.id)>limit)a=null;
+    const over=ask?spend(c):null,a=over?null:ask;
     if(a)tg.call('sendChatAction',{chat_id:c.id,action:'typing',...thread(m)}).catch(()=>{});
     const W=project?{text:x.text}:tailProject(c,x.text);
     const r=await understand({c,me,text:W.text,project,ask:a,log:e=>log('разбор:',e)});
     if(r.err){const g=r.err==='none'?`${project?'Не нашёл здесь проекта':'Не нашёл здесь расхода или перевода'}${x.heard?`. Услышал: «${esc(cut(x.text,300))}»`:''}. ${project?'Напишите название, а можно сразу людей и цены.':EX}`:esc(r.err);await say(c,m,g+(c.dm?'':'\nОтправьте команду ещё раз.'));return false}
-    const d={kind:'draft',text:x.text,heard:x.heard,by:me,project,recs:r.recs,people:r.people,rough:r.rough,strange:r.strange};
+    const d={kind:'draft',text:x.text,heard:x.heard,by:me,project,recs:r.recs,people:r.people,rough:r.rough,over,strange:r.strange};
     if(r.mk){d.mk=r.mk;let k=2;const n=d.mk.name;while(c.prj.some(p=>!p.closed&&L.norm(p.name)===L.norm(d.mk.name)))d.mk.name=n+' '+k++}
     else{const q=L.project(x.text,c.prj);d.prj=W.id||q.id||c.active||null}
     if(d.mk&&!d.recs.length&&!into){const p=commit(c,d,uname(c,u)).p,t=`Проект «${esc(p.name)}» создан. Участвуют: ${list(c,p.parts)}. Новые расходы идут в него.`;await say(c,m,t,{reply_markup:{inline_keyboard:[[B('Добавить людей','pradd:'+p.id),B('Все проекты','prlist')]]}});return true}
