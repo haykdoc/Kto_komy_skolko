@@ -1,0 +1,26 @@
+#!/bin/bash
+# Автообновление: забирает новую версию из GitHub, проверяет её и перезапускает бота. Запускает таймер bot-obnovlenie.
+# Из репозитория берётся только код бота: он работает под отдельным пользователем без прав администратора.
+# Сам этот файл, команда bot и настройки systemd меняются только повторным запуском ustanovka.sh
+REPO=${REPO:-haykdoc/Kto_komy_skolko}; URL=${URL:-https://codeload.github.com/$REPO/tar.gz/refs/heads/main}
+A=/opt/bot-rashody; D=/var/lib/bot-rashody; S=/var/lib/bot-obnovlenie; N=/opt/node/bin/node; U=bot-rashody
+mkdir -p $S; touch $S/etag; W=$(mktemp -d /opt/.bot-novyj.XXXXXX) || exit 1; trap 'rm -rf "$W"' EXIT; chmod 755 "$W"
+curl -fsS --retry 3 --max-time 120 --max-filesize 20000000 --etag-compare $S/etag --etag-save "$W/etag" -o "$W/a.tgz" "$URL" || { echo "GitHub не отвечает, попробую позже"; exit 0; }
+[ -s "$W/a.tgz" ] || exit 0
+V=$(gzip -dc "$W/a.tgz" 2>/dev/null | head -c 1024 | grep -ao '[0-9a-f]\{40\}' | head -1)
+gotovo(){ [ -s "$W/etag" ] && mv "$W/etag" $S/etag; }
+otkaz(){ echo "Версия ${V:0:7} не поставлена: $1. Работает прежняя."; gotovo; exit 0; }
+[ -n "$V" ] || { echo "Архив повреждён, попробую позже"; exit 0; }
+[ "$V" = "$(cat $A/VERSION 2>/dev/null)" ] && { gotovo; exit 0; }
+mkdir "$W/k"; tar xzf "$W/a.tgz" -C "$W/k" --strip-components=1 --no-same-owner --no-same-permissions || otkaz "архив не распаковался"
+[ -f "$W/k/src/index.js" ] || otkaz "в репозитории нет кода бота"
+echo "$V" > "$W/k/VERSION"; chmod -R u=rwX,go=rX "$W/k"
+(cd "$W/k" && timeout 300 runuser -u raschet -- env -i PATH=/opt/node/bin:/usr/bin:/bin $N --no-warnings --test test/*.test.js) > $S/testy.log 2>&1 || otkaz "не прошли тесты, подробности в $S/testy.log"
+zamena(){ systemctl stop $U; rm -rf $A.staraya; [ -d $A ] && mv $A $A.staraya; mv "$W/k" $A; }
+if systemctl is-enabled -q $U 2>/dev/null; then
+  systemctl stop $U; rm -rf $D-kopiya; cp -a $D $D-kopiya 2>/dev/null
+  zamena; systemctl reset-failed $U 2>/dev/null; systemctl start $U; sleep "${WAIT:-25}"
+  if [ "$(systemctl show -p ActiveState --value $U)" != active ] || [ "$(systemctl show -p NRestarts --value $U)" != 0 ]; then
+    systemctl stop $U; rm -rf $A; mv $A.staraya $A; systemctl start $U; otkaz "бот с ней не запустился"; fi
+else zamena; fi
+gotovo; echo "Поставлена версия ${V:0:7}"

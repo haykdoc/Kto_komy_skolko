@@ -1,0 +1,9 @@
+services:
+  bot:
+    build: .
+    init: true
+    env_file: .env
+    restart: unless-stopped
+    volumes: [data:/app/data]
+    logging: {options: {max-size: 5m, max-file: "3"}}
+volumes: {data: {}}

@@ -1,0 +1,8 @@
+[Unit]
+Description=Обновление бота расходов из GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bot-obnovit

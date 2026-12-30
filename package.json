@@ -1,0 +1,1 @@
+{"name":"bot-rashody","version":"0.1.0","private":true,"engines":{"node":">=22.13"},"scripts":{"start":"node --no-warnings src/index.js","check":"node --no-warnings src/check.js","test":"node --no-warnings --test test/*.test.js"}}

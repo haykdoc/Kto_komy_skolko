@@ -1,0 +1,22 @@
+[Unit]
+Description=Бот общих расходов
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=raschet
+WorkingDirectory=/opt/bot-rashody
+EnvironmentFile=/etc/bot-rashody.env
+Environment=DB_FILE=/var/lib/bot-rashody/bot.db
+ExecStart=/opt/node/bin/node --no-warnings src/index.js
+Restart=always
+RestartSec=10
+StateDirectory=bot-rashody
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
