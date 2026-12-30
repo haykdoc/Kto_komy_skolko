@@ -18,9 +18,17 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
   for(const x of db.tmp())fade({id:x.chat_id},x.message_id);
   const isTmp=(c,m)=>!m.ephemeral_message_id&&db.msg(c.id,m.message_id)?.kind==='tmp',own=(c,m)=>!!m.ephemeral_message_id||isTmp(c,m);
   const hideable=v=>[...(v.kb||[]),[B('Скрыть','hide')]];
-  async function whisper(c,v,m,u,q){const reply_markup={inline_keyboard:hideable(v)};
-    if(q||m.ephemeral_message_id)try{return await send(c,v.text,{...thread(m),ephemeral_message_parameters:{receiver_user_id:u.id,...(q&&{callback_query_id:q.id})},...(!q&&{reply_parameters:{ephemeral_message_id:m.ephemeral_message_id}}),reply_markup})}catch(e){log('личный ответ:',e.message)}
-    const s=await send(c,v.text,{...thread(m),...(m.message_id&&!q?{reply_parameters:{message_id:m.message_id,allow_sending_without_reply:true}}:{}),reply_markup});db.setMsg(c.id,s.message_id,{kind:'tmp'});fade(c,s.message_id);return s}
+  const stat={ok:0,bad:0,plain:0,err:''}; // для /versiya: доходят ли личные ответы
+  const quiet=(c,v,m,u,q)=>send(c,v.text,{...thread(m),ephemeral_message_parameters:{receiver_user_id:u.id,...(q&&{callback_query_id:q.id})},...(!q&&m.ephemeral_message_id&&{reply_parameters:{ephemeral_message_id:m.ephemeral_message_id}}),reply_markup:{inline_keyboard:hideable(v)}}).then(r=>{stat.ok++;return r},e=>{if(q||m.ephemeral_message_id){stat.bad++;stat.err=e.message;log('личный ответ:',e.message)}throw e});
+  const temp=async(c,text,kb,m,u)=>{const s=await send(c,text,{...thread(m),...(m.message_id?{reply_parameters:{message_id:m.message_id,allow_sending_without_reply:true}}:{}),reply_markup:{inline_keyboard:kb}});db.setMsg(c.id,s.message_id,{kind:'tmp',uid:u.id});fade(c,s.message_id);return s};
+  // Ответ на кнопку: лично в группе, иначе в личку. В общую ленту содержание не попадает, кроме вопроса «кто вы» (pub)
+  async function whisper(c,v,m,u,q,pub){try{return await quiet(c,v,m,u,q)}catch{}
+    if(pub)return temp(c,v.text,hideable(v),{...m,message_id:0},u);
+    try{const s=await send({id:u.id},`<b>${esc(c.title)}</b>\n\n${v.text}`);await tg.call('answerCallbackQuery',{callback_query_id:q.id,text:'Ответ отправил вам в личку'}).catch(()=>{});return s}
+    catch{return tg.call('answerCallbackQuery',{callback_query_id:q.id,show_alert:true,text:'Не могу показать ответ только вам. Обновите Telegram или откройте личку с ботом и нажмите «Старт», потом повторите.'}).catch(()=>{})}}
+  // Ответ на команду. Если приложение отправило её обычным сообщением, Telegram не даёт ответить лично, поэтому в ленту идёт только кнопка
+  async function private_(c,name,m,u){if(!m.ephemeral_message_id)stat.plain++;const v=await VIEWS[name](c);
+    try{return await quiet(c,v,m,u)}catch{return temp(c,'Нажмите, и ответ увидите только вы.',[[B('Показать','show:'+name)]],m,u)}}
   const notes=new Map(); // правки из личного ответа: группа узнаёт о них одним сообщением
   const noteLater=(c,r,o)=>{const k=c.id+':'+r.id;clearTimeout(notes.get(k));const t=setTimeout(()=>{notes.delete(k);if(r.del)return;const v=recView(c,r,'<b>Запись изменена</b>');send(c,v.text,{...o,reply_markup:{inline_keyboard:v.kb}}).catch(e=>log('ошибка:',e.message))},noteMs);t.unref();notes.set(k,t)};
   const day=ts=>new Date(ts).toLocaleDateString('ru-RU',{day:'numeric',month:'long',timeZone:tz});
@@ -46,7 +54,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
   function join(c,u){const m={id:nid(c,'m'),name:free(c,cap(cleanName(u))),tg:u.id,...(u.username&&{un:u.username})};c.mem.push(m);return m.id}
   async function whoami(c,u,then,o,q){const l=loose(c);
     const ask=[...grid(l.map(m=>B(m.name,'iam:'+m.id)),3),[B('Меня нет в списке','iam:0')]];
-    if(q&&!then)return whisper(c,{text:'<b>Кто вы в списке?</b> Спрошу один раз.',kb:ask},q.message,u,q);
+    if(q&&!then)return whisper(c,{text:'<b>Кто вы в списке?</b> Спрошу один раз.',kb:ask},q.message,u,q,true);
     const s=await send(c,`<a href="tg://user?id=${u.id}">${esc(u.first_name||'Участник')}</a>, кто вы в списке? Спрошу один раз.`,{...o,reply_markup:{inline_keyboard:ask}});
     db.setMsg(c.id,s.message_id,{kind:'iam',uid:u.id,then})}
   function addPeople(c,text,guest){const ok=[],bad=[];
@@ -90,7 +98,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
   const added=new Map(); // группа узнаёт о добавленных одним сообщением
   function tellAdded(c,id){const a=added.get(c.id)||{ids:new Set()};a.ids.add(id);clearTimeout(a.t);a.t=setTimeout(()=>{added.delete(c.id);send(c,`В списке: ${list(c,[...a.ids])}.`,{reply_markup:{inline_keyboard:[[B('Кто участвует','mem')]]}}).catch(e=>log('ошибка:',e.message))},noteMs);a.t.unref();added.set(c.id,a)}
   async function dm(m){const id=m.chat.id,txt=(t,kb)=>send({id},t,kb&&{reply_markup:{inline_keyboard:kb}}),tok=(m.text||'').match(/^\/start add_(\w+)/);
-    if(/^\/versiya/.test(m.text||''))return txt(`Версия: ${esc(version||'неизвестна')}`);
+    if(/^\/versiya/.test(m.text||''))return txt(`Версия: ${esc(version||'неизвестна')}\n\nС последнего запуска:\nличных ответов показано: ${stat.ok}\nне принято Telegram: ${stat.bad}${stat.err?`, последняя причина: ${esc(cut(stat.err,300))}`:''}\nкоманд пришло обычным сообщением: ${stat.plain}`);
     if(tok){const g=db.byTok(tok[1]);if(!g||!okChat(g))return txt('Ссылка устарела. Отправьте в группе /uchastniki и нажмите «Добавить из контактов» ещё раз.');
       db.setMsg(id,0,{kind:'dm',chat:g});return txt(`Добавляю людей в группу «${esc(db.chat(g).title)}».\n\n1. Нажмите скрепку и выберите «Контакт».\n2. Выберите друга и отправьте.\n\nМожно прислать нескольких по очереди. Имя возьму такое, как у вас в телефоне. Номер бот не сохраняет.`)}
     if(!m.contact)return/^\/(start|help)/.test(m.text||'')?txt('Я считаю расходы в групповых чатах. Добавьте меня в группу с друзьями, и я расскажу, что делать.',[[{text:'Добавить в группу',url:`https://t.me/${username}?startgroup=1`}]]):undefined;
@@ -276,6 +284,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     for(const p of c.prj)p.parts=[...new Set(p.parts.map(I))];c.mem=c.mem.filter(m=>m!==a);if(u)link(c,b,u);else{if(a.tg)b.tg=a.tg;if(a.un)b.un=a.un}}
 
   // ---- события
+  const VIEWS={dolgi:c=>debtsView(c,null),istoriya:c=>histView(c,0),proekt:c=>prjView(c),uchastniki:c=>people(c)};
   const HELLO=`Привет! Я считаю общие расходы и показываю, кто кому должен.\n\nПереписку я не читаю. Вызывайте меня командой:\n/rashod — записать расход или перевод, текстом или голосом\n/dolgi — кто кому должен\n/istoriya — все записи, здесь же можно изменить\n/proekt — выбрать или создать проект\n/uchastniki — кто участвует, добавить людей через @\n\nОтветы на последние четыре команды видит только тот, кто спросил.`;
   const isGroup=ch=>ch.type==='group'||ch.type==='supergroup',okChat=id=>!allowed||allowed.includes(id);
   async function message(m){
@@ -287,14 +296,14 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     if(m.left_chat_member){const q=c.mem.find(q=>q.tg===m.left_chat_member.id);if(q){q.gone=true;db.save(c)}return}
     const N=named(c,m),cm=N.text.match(/^\/([a-z_]+)(?:@(\w+))?\s*([\s\S]*)$/i);
     if(cm){if(cm[2]&&cm[2].toLowerCase()!==username.toLowerCase())return;const arg=cm[3].trim(),q=cm[1].toLowerCase(),rp=m.reply_to_message;
-      const show=v=>whisper(c,v,m,m.from);
+      const show=()=>private_(c,q,m,m.from);
       if(arg&&N.un.length&&(q==='rashod'||q==='proekt'))return unknown(c,m,N.un);
       if(q==='rashod'||q==='proekt'){const project=q==='proekt';
         if(arg)return process(c,m.from,{text:arg.slice(0,2000)},m,{project});
         if(!project&&rp&&!rp.from?.is_bot&&(rp.text||rp.caption||rp.voice)){const x=await getText(c,{...rp,is_topic_message:m.is_topic_message});if(x)await process(c,rp.from,x,m);return}
-        if(project)return show(prjView(c));
+        if(project)return show();
         return prompt(c,`Напишите или надиктуйте расход. ${EX}`,{what:'new'},{reply:m.message_id,msg:m,hint:'Мясо 2300 на всех'})}
-      if(q==='dolgi')return show(debtsView(c,null));if(q==='istoriya')return show(histView(c,0));if(q==='uchastniki')return arg?addReply(c,m,(m.text||'').replace(/^\/\S+\s*/,'').slice(0,2000)):show(await people(c));
+      if(q==='dolgi'||q==='istoriya')return show();if(q==='uchastniki')return arg?addReply(c,m,(m.text||'').replace(/^\/\S+\s*/,'').slice(0,2000)):show();
       if(q==='start'||q==='help')return send(c,HELLO,{...thread(m),reply_markup:{inline_keyboard:[[fromBtn(c)],[B('Добавить людей','memadd')],[B('Я участвую','join')]]}});
       return}
     const p=m.reply_to_message&&db.msg(c.id,m.reply_to_message.message_id);if(p?.kind==='ask')return answered(c,m,p)}
@@ -306,6 +315,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
       const put=async v=>{if(!mine)return edit(c,mid,v);const z={...v,kb:hideable(v)};if(!eid){fade(c,mid);return edit(c,mid,z)}
         try{return await tg.call('editEphemeralMessageText',{chat_id:c.id,receiver_user_id:u.id,ephemeral_message_id:eid,text:z.text,parse_mode:'HTML',link_preview_options:{is_disabled:true},reply_markup:{inline_keyboard:z.kb}})}catch(e){log('личный ответ:',e.message);return whisper(c,v,m,u,q)}};
       const view=v=>mine?put(v):whisper(c,v,m,u,q),tellAll=(text,kb=[])=>send(c,text,{...thread(m),reply_markup:{inline_keyboard:kb}});
+      if(a==='show'){if(!Object.hasOwn(VIEWS,x))return;await whisper(c,await VIEWS[x](c),m,u,q);if(tmp&&db.msg(c.id,mid)?.uid===u.id){db.delMsg(c.id,mid);await del(c,mid)}return}
       if(a==='hide'){if(eid)return tg.call('deleteEphemeralMessage',{chat_id:c.id,receiver_user_id:u.id,ephemeral_message_id:eid}).catch(()=>{});db.delMsg(c.id,mid);return del(c,mid)}
       if(a==='tag'){const d=db.msg(c.id,mid);if(d?.kind!=='tag')return tell('Уже выбрано');const t=d.q[0],k=x!=='0'&&c.mem.find(m=>m.id===x);
         if(x!=='0'&&(!k||k.tg||k.un))return tell('Это имя уже занято',true);d.q.shift();db.setMsg(c.id,mid,d);

@@ -2,18 +2,18 @@
 const test=require('node:test'),A=require('node:assert/strict'),store=require('../src/store'),create=require('../src/bot'),L=require('../src/logic');
 const U={gleb:{id:1,first_name:'Gleb'},petya:{id:2,first_name:'Петя'},mark:{id:3,first_name:'Марк'}};
 const HIDDEN=/^\/(dolgi|istoriya|proekt|uchastniki)/;
-function world({ask,hear,limit,ephemeral=true,fadeMs=1e6,noteMs=15}={}){
+function world({ask,hear,limit,ephemeral=true,plain=false,fadeMs=1e6,noteMs=15}={}){
   const db=store(':memory:'),sent=[],logs=[];let mid=100,uid=0,eid=0;const box=new Map(),qs=new Map();
   const tg={async call(k,b){ if(b.text!==undefined){A.ok(b.text.length>0&&b.text.length<4096,'длина');A.equal((b.text.match(/<b>/g)||[]).length,(b.text.match(/<\/b>/g)||[]).length);
       for(const r of b.reply_markup?.inline_keyboard||[])for(const x of r)A.ok(x.url||Buffer.byteLength(x.callback_data)<=64&&x.text,'кнопка '+x.callback_data)}
-      sent.push([k,b]);const E=b.ephemeral_message_parameters;if(E){if(!ephemeral)throw Error('Bad Request: ephemeral');A.ok(E.receiver_user_id);A.ok(E.callback_query_id||b.reply_parameters?.ephemeral_message_id,'нет повода для личного ответа');if(E.callback_query_id)A.equal(qs.get(E.callback_query_id),E.receiver_user_id)
+      sent.push([k,b]);const E=b.ephemeral_message_parameters;if(E){if(!ephemeral)throw Error('Bad Request: ephemeral');A.ok(E.receiver_user_id);if(!E.callback_query_id&&!b.reply_parameters?.ephemeral_message_id)throw Error('Bad Request: not eligible');if(E.callback_query_id)A.equal(qs.get(E.callback_query_id),E.receiver_user_id)
         const m={...b,message_id:0,ephemeral_message_id:++eid,to:E.receiver_user_id};box.set('e'+eid,m);return m}
       if(b.reply_parameters)A.ok(b.reply_parameters.message_id>0);
       if(k==='editEphemeralMessageText'){const m=box.get('e'+b.ephemeral_message_id);A.ok(m);A.equal(m.to,b.receiver_user_id);Object.assign(m,{text:b.text,reply_markup:b.reply_markup})}if(k==='deleteEphemeralMessage')box.delete('e'+b.ephemeral_message_id);
       if(k==='sendMessage'){const m={message_id:++mid,...b};box.set(mid,m);return m}if(k==='editMessageText'){A.ok(box.has(b.message_id));Object.assign(box.get(b.message_id),{text:b.text,reply_markup:b.reply_markup})}if(k==='deleteMessage')box.delete(b.message_id);if(k==='getChatMemberCount')return 6;if(k==='getChatMember'){if(b.user_id===404)throw Error('нет');return{user:{id:b.user_id,username:{55:'mark_k'}[b.user_id]}}}return true},file:async()=>Buffer.from('x')};
   const bot=create({tg,db,ask,hear,limit,fadeMs,noteMs,username:'raschet_bot',log:(...a)=>logs.push(a.join(' '))}),chat={id:-5,type:'supergroup',title:'Друзья'};
   const last=()=>[...box.values()].at(-1),W={db,sent,logs,box,last,c:()=>db.chat(-5),
-    async msg(u,text,o={}){const n=++mid;await bot.handle({message:{message_id:n,from:U[u],chat,text,...(ephemeral&&HIDDEN.test(text||'')&&{message_id:0,ephemeral_message_id:++eid}),...o}});return last()},
+    async msg(u,text,o={}){const n=++mid;await bot.handle({message:{message_id:n,from:U[u],chat,text,...(ephemeral&&!plain&&HIDDEN.test(text||'')&&{message_id:0,ephemeral_message_id:++eid}),...o}});return last()},
     async reply(u,text,to=last(),o={}){return W.msg(u,text,{reply_to_message:{message_id:to.message_id,from:{is_bot:true}},...o})},
     btns:(m=last())=>(m.reply_markup?.inline_keyboard||[]).flat(),
     async tap(u,label,m=last()){const b=W.btns(m).find(b=>b.text.includes(label));A.ok(b,`нет кнопки «${label}» в: ${W.btns(m).map(b=>b.text).join(' | ')}\n${m.text}`);const e=m.ephemeral_message_id;if(e)A.equal(m.to,U[u].id);qs.set('q'+(++uid),U[u].id);await bot.handle({callback_query:{id:'q'+uid,from:U[u],message:{message_id:m.message_id,chat,...(e&&{ephemeral_message_id:e})},data:b.callback_data}});return box.get(e?'e'+e:m.message_id)||last()},
@@ -73,7 +73,11 @@ test('справки видит только спросивший, запасн�
   for(const q of['/dolgi','/istoriya','/proekt','/uchastniki']){const m=await w.msg('gleb',q);A.ok(m.ephemeral_message_id,q);await w.tap('gleb','Скрыть',m);A.ok(![...w.box.values()].includes(m))}A.equal(w.pub().length,n);
   let h=await w.msg('gleb','/istoriya');await w.tap('gleb','Изменить 1',h);await w.tap('gleb','Кто платил',h);await w.tap('gleb','Марк',h);A.equal(w.pub().length,n);await new Promise(r=>setTimeout(r,40));A.equal(w.pub().length,n+1);A.match(w.pub().at(-1).text,/изменена.*Оплата: Марк/s);
   h=await w.msg('gleb','/istoriya');await w.tap('gleb','Изменить 1',h);await w.tap('gleb','Удалить',h);A.match(w.pub().at(-1).text,/удалена/);w.ok();
-  const f=world({ephemeral:false,fadeMs:40});await f.setup();const k=f.pub().length,m=await f.msg('gleb','/dolgi');A.ok(!m.ephemeral_message_id);A.equal(f.db.tmp().length>0,true);await new Promise(r=>setTimeout(r,90));A.ok(!f.box.has(m.message_id));A.equal(f.db.tmp().length,0)});
+  const f=world({plain:true,fadeMs:60});await f.setup();await f.msg('gleb','/rashod мясо 1000 на всех');await f.tap('gleb','Добавить');
+  for(const q of['/dolgi','/istoriya','/proekt','/uchastniki']){const m=await f.msg('gleb',q);A.ok(!m.ephemeral_message_id);A.equal(m.text,'Нажмите, и ответ увидите только вы.');await f.tap('petya','Показать',m);A.ok(f.box.has(m.message_id));A.equal(f.last().to,2);await f.tap('gleb','Показать',m);A.ok(!f.box.has(m.message_id));A.equal(f.last().to,1);A.notEqual(f.last().text,m.text)}
+  const z=await f.msg('gleb','/dolgi');await new Promise(r=>setTimeout(r,110));A.ok(!f.box.has(z.message_id));A.equal(f.db.tmp().length,0);
+  const g=world({ephemeral:false});await g.setup();const k=await g.msg('gleb','/dolgi');await g.tap('gleb','Показать',k);A.equal(g.last().chat_id,1);A.match(g.last().text,/Кто кому должен/);A.ok(!g.pub().some(m=>m.chat_id===-5&&/<b>Кто кому должен/.test(m.text)));
+  await g.raw({message:{message_id:5,from:U.gleb,chat:{id:1,type:'private'},text:'/versiya'}});A.match(g.last().text,/не принято Telegram: \d+, последняя причина: Bad Request/)});
 const tag=(text,...l)=>[text,{entities:l.map(x=>typeof x==='string'?{type:'mention',offset:text.indexOf(x),length:x.length}:{type:'text_mention',offset:text.indexOf(x.s),length:x.s.length,user:x.user})}];
 test('люди через @',async()=>{const w=world();await w.setup();const un=n=>w.c().mem.find(m=>m.name===n)?.un,P=async()=>{const m=await w.msg('gleb','/uchastniki');await w.tap('gleb','Добавить людей',m);return w.last()},R=async(t,p,...l)=>{const[a,o]=tag(t,...l);return w.reply('gleb',a,p,o)};
   await R('@mark_k Марк, @rom Роман',await P(),'@mark_k','@rom');A.equal(un('Марк'),'mark_k');A.equal(un('Роман'),'rom');
