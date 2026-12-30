@@ -250,7 +250,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     N.forEach((n,j)=>{const s=t.slice(k,n.i),l=names(s);k=n.i+n.n;if(!l.length&&j===N.length-1&&!Object.keys(o).length)l.push(...names(t.slice(k)));if(!l.length)l.push(me);
       const each=/(^|\s)по\s*$/i.test(s)||l.length===1,b=Math.floor(n.v/l.length);l.forEach((i,q)=>o[i]=(o[i]||0)+(each?n.v:b+(q<n.v-b*l.length?1:0)))});
     return bad.length?{err:`Не знаю, кто это: ${bad.map(esc).join(', ')}. Проверьте имя в /uchastniki`}:N.length?{o,names:names(t)}:{err:'',names:names(t)}}
-  const DONE={amt(c,r,x){const n=L.nums(L.digits(x.text))[0];if(!n)return'Не нашёл суммы. Напишите число, например 2300.';if(r.kind==='exp'&&r.pays&&L.paidSum(r)>n.v)return`Уже оплачено ${money(c,L.paidSum(r))}, это больше новой суммы. Сначала измените оплату.`;r.amt=n.v;delete r.custom},
+  const DONE={amt(c,r,x){const n=x.v?{v:x.v}:L.nums(L.digits(x.text))[0];if(!n)return'Не нашёл суммы. Напишите число, например 2300.';if(r.kind==='exp'&&r.pays&&L.paidSum(r)>n.v)return`Уже оплачено ${money(c,L.paidSum(r))}, это больше новой суммы. Сначала измените оплату.`;r.amt=n.v;delete r.custom},
     title(c,r,x){r.title=cut(cap(x.text.replace(/\s+/g,' ').replace(/[.]+$/,'')),60)},
     cust(c,r,x,me){const s=sums(c,me,x.text);if(!s.o)return s.err||'Не нашёл сумм. Например: Глеб 1200, Петя 800.';const t=Object.values(s.o).reduce((a,b)=>a+b,0);if(t!==r.amt)return`По людям выходит ${money(c,t)}, а расход на ${money(c,r.amt)}. Напишите суммы так, чтобы они сошлись.`;r.custom=s.o;r.parts=Object.keys(s.o);r.all=false},
     pays(c,r,x,me){const s=sums(c,me,x.text);if(!s.o)return s.err||'Не нашёл сумм. Например: Глеб 7000, Петя 5000.';const t=Object.values(s.o).reduce((a,b)=>a+b,0);if(t>r.amt)return`Выходит ${money(c,t)}, а расход стоит ${money(c,r.amt)}. Проверьте суммы.`;r.pays=s.o;r.payer=Object.keys(s.o)[0]},
@@ -271,7 +271,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     const me=ensure(c,m.from);if(!me)return whoami(c,m.from,null,thread(m));db.save(c);
     if(p.what==='damt'){const d=db.msg(c.id,p.card),n=L.nums(L.digits(x.text))[0];if(!d||d.done)return done();if(!n)return say(c,m,'Не нашёл суммы. Напишите число, например 2300.');d.recs[p.i].amt=n.v;db.setMsg(c.id,p.card,d);await done();return edit(c,p.card,draftView(c,d))}
     if(p.what==='other'){const s=sums(c,me,x.text),t=L.digits(x.text),l=t.split(/[\s,;:.()→-]+/).map(w=>L.who(w,me,live(c))).filter(Boolean),n=L.nums(t)[0];const a=l[0],b=l.find(i=>i!==a);
-      let from=a,to=b;if(l.length&&!b&&a!==me){from=me;to=a}if(s.err&&!n||!n||!from||!to)return say(c,m,s.err||'Не понял. Напишите, кто, кому и сколько перевёл, например: Марк Глебу 500.');
+      let from=a,to=b;const one=L.settle(L.nets(scoped(c,p.prj),c.mem,c.cur));if(!l.length&&n){const d=p.from?p:one.length===1?one[0]:null;if(d){from=d.from;to=d.to}}if(l.length&&!b&&a!==me){from=me;to=a}if(s.err&&!n||!n||!from||!to)return say(c,m,s.err||'Не понял. Напишите, кто, кому и сколько перевёл, например: Марк Глебу 500.');
       const r={id:nid(c,'r'),kind:'pay',from,to,amt:n.v,ts:Date.now(),by:me,ok:uname(c,m.from),prj:p.prj||null};c.recs.push(r);db.save(c);await done();const v=paidView(c,r);return say(c,m,v.text,{reply_markup:{inline_keyboard:v.kb}})}
     const r=rec(c,p.rec);if(!r||r.del){await done();return say(c,m,'Этой записи уже нет.')}
     const e=DONE[p.what](c,r,x,me);if(e)return say(c,m,e+' Ответьте на то же сообщение.');
@@ -282,6 +282,18 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
     for(const r of c.recs){if(r.kind==='pay'){r.from=I(r.from);r.to=I(r.to);if(r.from===r.to)r.del=true;continue}
       r.payer=I(r.payer);r.parts=[...new Set(r.parts.map(I))];if(r.pays)r.pays=K(r.pays);if(r.custom)r.custom=K(r.custom);if(r.plan)r.plan=[...new Set(r.plan.map(I))]}
     for(const p of c.prj)p.parts=[...new Set(p.parts.map(I))];c.mem=c.mem.filter(m=>m!==a);if(u)link(c,b,u);else{if(a.tg)b.tg=a.tg;if(a.un)b.un=a.un}}
+
+  // ---- сумма кнопками: в чат ничего писать не нужно, набор видит только тот, кто нажимает
+  let padN=Date.now()%1e6;const pads=new Map(),padVal=s=>Math.round(parseFloat((s||'0').replace(',','.'))*100)||0;
+  const debtOf=(c,p)=>L.settle(L.nets(scoped(c,p.p),c.mem,c.cur)).find(q=>q.from===p.a&&q.to===p.b)?.amt||0;
+  function padView(c,p){const v=padVal(p.s),r=p.r&&rec(c,p.r),k=d=>`kd:${p.n}:${d}`;let t='',all=0;
+    if(p.op==='o'){const d=debtOf(c,p);t=`<b>Перевод: ${nm(c,p.a)} → ${nm(c,p.b)}</b>${d?`\nДолг: ${money(c,d)}`:''}`;if(d&&v)t+=v<=d?`\nОстанется: ${money(c,d-v)}`:`\nЭто больше долга на ${money(c,v-d)}`}
+    if(p.op==='a')t=`<b>${esc(r?.title||'Перевод')}</b>\nСейчас: ${r?.amt?money(c,r.amt):'сумма не названа'}`;
+    if(p.op==='d')t=`<b>Сколько стоит «${esc(p.title)}»?</b>`;
+    if(p.op==='b'){all=r?L.restOf(r):0;t=`<b>${esc(r?.title||'')}: платит ${nm(c,p.a)}</b>\nОсталось оплатить: ${money(c,all)}`}
+    return{text:`${t}\n\nСумма: <b>${p.s?esc(p.s.replace(/\B(?=(\d{3})+(?!\d))(?<!,\d*)/g,'\u00a0'))+'\u00a0'+c.cur:'наберите кнопками'}</b>`,
+      kb:[...[[1,2,3],[4,5,6],[7,8,9]].map(l=>l.map(x=>B(String(x),k(x)))),[B(',',k('c')),B('0',k(0)),B('⌫',k('x'))],...(v?[[B('Записать '+money(c,v),k('ok'))]]:all?[[B('Вся сумма: '+money(c,all),k('all'))]]:[]),...(p.op==='o'?[[B('К списку долгов','debts:'+(p.p||0))]]:[])]}}
+  const pickOther=(c,p)=>{const l=L.settle(L.nets(scoped(c,p),c.mem,c.cur)).slice(0,12);return{text:'<b>Какой это перевод?</b>\nВыберите, потом наберёте сумму кнопками.',kb:[...l.map(q=>[B(`${c.mem.find(m=>m.id===q.from)?.name} → ${c.mem.find(m=>m.id===q.to)?.name}, долг ${money(c,q.amt)}`,`ko:${q.from}:${q.to}:${p||0}`)]),[B('Другие люди',`kf:${p||0}`)],[B('Назад','debts:'+(p||0))]]}};
 
   // ---- события
   const VIEWS={dolgi:c=>debtsView(c,null),istoriya:c=>histView(c,0),proekt:c=>prjView(c),uchastniki:c=>people(c)};
@@ -336,7 +348,26 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
         const r={id:nid(c,'r'),kind:'pay',from:x,to:y,amt,ts:Date.now(),by:c.mem.find(m=>m.tg===u.id)?.id||null,ok:who,prj:p};c.recs.push(r);db.save(c);await tell('Перевод записан');
         await view(debtsView(c,p));const v=paidView(c,r);return tellAll(v.text,v.kb)}
       if(a==='undo'){const r=rec(c,x);if(r&&!r.del){r.del=true;r.ed=who;db.save(c)}return put(r?{text:`${recLines(c,r)}\n<b>Перевод отменён.</b> Подтверждение: ${esc(r.ed||who)}`,kb:[[B('Кто кому должен','debts:0')]]}:debtsView(c,null))}
-      if(a==='other')return prompt(c,'напишите или надиктуйте, кто, кому и сколько перевёл. Например: Марк Глебу 500',{what:'other',prj:prj(c,x)?x:null},{...o,hint:'Марк Глебу 500'});
+      // Клавиатура с суммой открывается лично; если Telegram не смог, спрашиваем текстом
+      const openPad=async(st,ask)=>{const p={...st,s:'',n:(++padN).toString(36)};pads.set(c.id+':'+u.id,p);const v=padView(c,p);if(mine)return put(v);try{return await quiet(c,v,m,u,q)}catch{return ask()}};
+      const other=(from,to,p)=>openPad({op:'o',a:from,b:to,p},()=>prompt(c,`сколько перевели: ${nm(c,from)} → ${nm(c,to)}?`,{what:'other',prj:p,from,to},{...o,hint:'500'}));
+      if(a==='other'){const p=prj(c,x)?x:null,l=L.settle(L.nets(scoped(c,p),c.mem,c.cur));return l.length===1?other(l[0].from,l[0].to,p):view(pickOther(c,p))}
+      if(a==='ko')return other(x,y,prj(c,z)?z:null);
+      if(a==='kf')return view({text:y?`<b>${nm(c,y)} → кому?</b>`:'<b>Кто перевёл?</b>',kb:[...grid(live(c).filter(k=>k.id!==y).map(k=>B(k.name,y?`ko:${y}:${k.id}:${x}`:`kf:${x}:${k.id}`)),3),[B('Назад','other:'+x)]]});
+      if(a==='kb'){const r=rec(c,x);return r&&!r.del&&L.restOf(r)>0?openPad({op:'b',r:x,a:y},()=>prompt(c,`сколько оплатил(а) ${nm(c,y)}?`,{what:'bill',rec:x},{...o,hint:nm(c,y)+' 5000'})):tell('Уже всё оплачено')}
+      if(a==='kd'){const key=c.id+':'+u.id,p=pads.get(key);if(!p||p.n!==x)return tell('Набор устарел, откройте его ещё раз');
+        if(/^\d$/.test(y)){const[h,f]=p.s.split(',');if(f===undefined?h.length<8:f.length<2)p.s=(p.s==='0'?'':p.s)+y}else if(y==='c'){if(!p.s.includes(','))p.s=(p.s||'0')+','}else if(y==='x')p.s=p.s.slice(0,-1);
+        if(y!=='ok'&&y!=='all'){if(p.busy)return;p.busy=true;try{let was;do{was=p.s;await put(padView(c,p))}while(p.s!==was&&pads.get(key)===p)}finally{p.busy=false}return}
+        const r=p.r&&rec(c,p.r),v=y==='all'?(r?L.restOf(r):0):padVal(p.s);if(!v)return tell('Сначала наберите сумму');
+        const close=()=>eid?tg.call('deleteEphemeralMessage',{chat_id:c.id,receiver_user_id:u.id,ephemeral_message_id:eid}).catch(()=>{}):del(c,mid);
+        if(p.op==='o'){pads.delete(key);const z={id:nid(c,'r'),kind:'pay',from:p.a,to:p.b,amt:v,ts:Date.now(),by:c.mem.find(k=>k.tg===u.id)?.id||null,ok:who,prj:p.p||null};c.recs.push(z);db.save(c);await tell('Перевод записан');await put(debtsView(c,p.p));const w=paidView(c,z);return tellAll(w.text,w.kb)}
+        if(p.op==='d'){const d=db.msg(c.id,p.mid);pads.delete(key);if(d?.kind==='draft'&&!d.done&&d.recs[p.i]){d.recs[p.i].amt=v;db.setMsg(c.id,p.mid,d);await edit(c,p.mid,draftView(c,d))}return close()}
+        if(!r||r.del){pads.delete(key);await tell('Этой записи уже нет');return close()}
+        if(p.op==='a'){const e=DONE.amt(c,r,{v});if(e)return tell(e.replace(/\u00a0/g,' '),true)}
+        else{const rest=L.restOf(r);if(v>rest)return tell(`Осталось оплатить ${money(c,rest)}`,true);r.pays={...L.payOf(r)};r.pays[p.a]=(r.pays[p.a]||0)+v}
+        pads.delete(key);r.ed=who;db.save(c);const w=recView(c,r,p.op==='a'?'<b>Сумма изменена</b>':`<b>Оплата внесена:</b> ${nm(c,p.a)}, ${money(c,v)}`);
+        if(p.mid){await edit(c,p.mid,w);return close()}
+        await put(p.op==='a'?recView(c,r):debtsView(c,null));return tellAll(w.text,w.kb)}
       if(a==='h')return view(histView(c,+x,y==='1'));
       if(a==='prlist')return view(prjView(c));
       if(a==='prnew')return prompt(c,'напишите название проекта или надиктуйте всё сразу: кто участвует, что сколько стоит и кто уже оплатил. Например: «Теннис в субботу. Участвуют я, Петя и новый участник Паша. Корт стоит 4000, Паша оплатил».',{what:'project'},{...o,hint:'Название или весь проект'});
@@ -349,7 +380,7 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
           if(s.recs.length===1&&!d.mk)return put(recView(c,s.recs[0],'<b>Записано</b>'));
           return put({text:`<b>${d.mk?`Проект «${esc(s.p.name)}» создан`:'Записано'}</b>\n\n${s.recs.map(r=>recLines(c,r)).join('\n\n')}\n\nПодтверждение: ${esc(who)}`,kb:[...s.recs.slice(0,8).map(r=>[B('Изменить: '+r.title,'e:'+r.id)]),[B('Кто кому должен',`debts:${s.p?.id||0}:new`)]]})}
         if(a==='dtext')return prompt(c,`пришлите исправленный текст целиком или надиктуйте заново. Сейчас, нажмите, чтобы скопировать:\n<code>${esc(d.text)}</code>`,{what:'text',project:d.project,card:mid},{...o,hint:'Исправленный текст'});
-        if(a==='damt')return d.recs[+x]&&prompt(c,`сколько стоит «${esc(d.recs[+x].title)}»?`,{what:'damt',card:mid,i:+x},{...o,hint:'2300'});
+        if(a==='damt')return d.recs[+x]&&openPad({op:'d',mid,i:+x,title:d.recs[+x].title},()=>prompt(c,`сколько стоит «${esc(d.recs[+x].title)}»?`,{what:'damt',card:mid,i:+x},{...o,hint:'2300'}));
         if(a==='dwho'){const r=d.recs[+x];if(r?.un){r.pays={...(r.pays||(r.payer?{[r.payer]:r.amt}:{}))};r.pays[y]=(r.pays[y]||0)+r.un;r.payer=r.payer||y;delete r.un}return keep()}
         if(a==='dpick'){d.pick=true;return keep()}if(a==='dprj'){d.prj=prj(c,x)?x:null;d.pick=false;return keep()}
         if(a==='djoin'){const i=ensure(c,u);db.save(c);if(!i)return whoami(c,u,null,thread(m),q);return keep()}
@@ -358,8 +389,9 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
       if(a==='back'){if(!r.del)return put(recView(c,r));r.del=false;mark(true);return both('<b>Запись возвращена</b>')}
       if(r.del)return put(recView(c,r,'<b>Запись удалена</b>'));
       if(a==='v')return put(recView(c,r));if(a==='del'){r.del=true;mark(true);return both('<b>Запись удалена</b>')}
-      if(a==='bill')return L.restOf(r)>0?prompt(c,`кто и сколько оплатил за «${esc(r.title)}»? Осталось ${money(c,L.restOf(r))}. Например: «Марк 5000» или «Марк оплатил всё».`,{what:'bill',rec:x},{...o,hint:'Марк 5000'}):tell('Уже всё оплачено');
+      if(a==='bill')return L.restOf(r)>0?view({text:`<b>${esc(r.title)}: кто оплатил?</b>\nОсталось ${money(c,L.restOf(r))}`,kb:[...grid(live(c).map(k=>B(k.name,`kb:${x}:${k.id}`)),3),[B('Назад','debts:0')]]}):tell('Уже всё оплачено');
       if(a==='e'){const Q={amt:['напишите новую сумму.','2300'],title:['напишите новое название.','Название'],pays:['кто сколько внёс? Например: «Глеб 7000, Петя 5000» или «Глеб и Петя по 7000». Это заменит прежнюю оплату.','Глеб 7000, Петя 5000'],cust:[`сколько приходится на каждого? Всего ${money(c,r.amt)}. Например: Глеб 1200, Петя 800.`,'Глеб 1200, Петя 800']}[y];
+        if(y==='amt')return openPad({op:'a',r:x,...(!mine&&{mid})},()=>prompt(c,Q[0],{what:y,rec:x},{...o,hint:Q[1]}));
         return Q?prompt(c,Q[0],{what:y,rec:x},{...o,hint:Q[1]}):put(editView(c,r,y))}
       if(r.kind!=='exp')return;
       if(a==='p'){if(!c.mem.some(m=>m.id===y))return;r.payer=y;delete r.pays;delete r.plan;mark();return put(editView(c,r))}
