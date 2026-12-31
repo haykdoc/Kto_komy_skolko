@@ -243,7 +243,7 @@ module.exports=function createBot({tg,db,ask,hear,look,username,tz='Europe/Mosco
     return{text:t,kb}}
 
   // ---- табло: одно сообщение, бот правит его на месте
-  const LIM=3900;
+  const LIM=3750;
   function boardText(c){const g=ledger(c),R=live2(c);
     const S=[...c.prj.map(p=>p.id),''].map(id=>{const p=prj(c,id),l=R.filter(r=>p?r.prj===id:!prj(c,r.prj)).slice(p?0:g.from);return{p,exp:l.filter(r=>r.kind==='exp'),due:g.by[id]||[],paid:g.paid[id]||[]}}).filter(x=>x.due.length||(x.exp.length||x.paid.length)&&!x.p?.closed);
     const some=c.prj.some(p=>S.some(x=>x.p===p)),sent=S.flatMap(x=>x.paid).reduce((a,q)=>a+(q.off?0:q.amt),0);
@@ -257,7 +257,7 @@ module.exports=function createBot({tg,db,ask,hear,look,username,tz='Europe/Mosco
       if(some)o.push(`<b>Итого по всем проектам</b>\n${sent?`Уже перевели: ${money(c,sent)}\n\n`:''}${left(g.total,k*2)}`);else if(!S.length)o.push('Все в расчёте.');
       return'<b>Кто кому должен</b>\n\n'+o.join('\n\n')};
     let t='';for(const[n,k,m]of[[1e9,1e9,1e9],[15,1e9,1e9],[8,30,1e9],[4,15,1e9],[2,10,15],[0,5,10],[0,3,6]]){t=make(n,k,m);if(t.length<=LIM)break}return t}
-  function boardView(c){const d=new Date(),body=boardText(c)+(c.board?.pin?'':'\n\nЗакрепите это сообщение: нажмите на него, удерживайте и выберите «Закрепить».');
+  function boardView(c){const d=new Date(),body=boardText(c)+`\n\nНовый расход: смахните это сообщение влево и напишите${hear?' или надиктуйте':''}${look?', можно фото чека':''}.`+(c.board?.pin?'':'\n\nЗакрепите это сообщение: нажмите на него, удерживайте и выберите «Закрепить».');
     return{body,text:`${body}\n\n<i>Обновлено ${day(d)} в ${d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:tz})}</i>`,kb:[[B('Перевод сделан','debts:0'),B('История','h:0:0')]]}}
   const boardT=new Map(),boardQ=new Map(),inLine=(c,f)=>{const p=(boardQ.get(c.id)||Promise.resolve()).then(f).catch(e=>log('табло:',e.message));boardQ.set(c.id,p);return p};
   function touch(c,ms=boardMs){if(!c.board)return;clearTimeout(boardT.get(c.id));const t=setTimeout(()=>{boardT.delete(c.id);inLine(c,()=>refresh(c))},ms);t.unref();boardT.set(c.id,t)}
@@ -432,8 +432,9 @@ module.exports=function createBot({tg,db,ask,hear,look,username,tz='Europe/Mosco
 
   // ---- события
   const VIEWS={dolgi:c=>debtsView(c,null),istoriya:c=>histView(c,0),proekt:c=>prjView(c),uchastniki:c=>people(c),tablo:c=>({text:boardText(c),kb:[[B('Перевод сделан','debts:0'),B('История','h:0:0')]]})};
-  const HELLO=`Привет! Я считаю общие расходы и показываю, кто кому должен.\n\nПереписку я не читаю. Расход пишите сразу после команды, одной строкой:\n<code>/rashod мясо 2300 на всех</code>${look?'\nЕсть чек? Отправьте <code>/rashod</code> в подписи к фото или в ответ на него.':''}\n\n/tablo — расходы и долги одним сообщением, обновляется само\n/dolgi — отметить перевод\n/istoriya — все записи, здесь же можно изменить\n/proekt — выбрать или создать проект\n/uchastniki — кто участвует, добавить людей\n\nВ чат приходят только новые расходы, переводы и правки. Остальное видит тот, кто спросил.`;
+  const HELLO=`Привет! Я считаю общие расходы и показываю, кто кому должен.\n\nПереписку я не читаю. Расход: смахните любое моё сообщение влево и ответьте на него${hear?', текстом или голосом':''}. Или после команды, одной строкой:\n<code>/rashod мясо 2300 на всех</code>${look?'\nЕсть чек? Ответьте мне его фотографией.':''}\n\n/tablo — расходы и долги одним сообщением, обновляется само\n/dolgi — отметить перевод\n/istoriya — все записи, здесь же можно изменить\n/proekt — выбрать или создать проект\n/uchastniki — кто участвует, добавить людей\n\nВ чат приходят только новые расходы, переводы и правки. Остальное видит тот, кто спросил.`;
   const helloKb=c=>({inline_keyboard:[[B('Записать расход','rnew')],[fromBtn(c)],[B('Добавить людей','memadd')],[B('Я участвую','join')]]});
+  const SPENT=/(^|[^\p{L}])(за|о|про)?(платил|купил|взял|потратил|перев[её]л|скинул|вернул|отдал|долж(ен|на|ны)(?!\p{L}))/iu;
   const isGroup=ch=>ch.type==='group'||ch.type==='supergroup',okChat=id=>!allowed||allowed.includes(id);
   async function message(m){
     const ch=m.chat;if(m.pinned_message&&isGroup(ch)&&okChat(ch.id)){const c=db.chat(ch.id);if(c.board&&!c.board.pin&&c.board.id===m.pinned_message.message_id){c.board.pin=true;db.save(c)}return}
@@ -457,7 +458,11 @@ module.exports=function createBot({tg,db,ask,hear,look,username,tz='Europe/Mosco
       if(q==='dolgi'||q==='istoriya')return show();if(q==='uchastniki')return arg?addReply(c,m,(m.text||'').replace(/^\/\S+\s*/,'').slice(0,2000)):show();
       if(q==='start'||q==='help')return send(c,HELLO,{...thread(m),reply_markup:helloKb(c)});
       return}
-    const p=m.reply_to_message&&db.msg(c.id,m.reply_to_message.message_id);if(p?.kind==='ask')return answered(c,m,p,m.reply_to_message.message_id)}
+    const p=m.reply_to_message&&db.msg(c.id,m.reply_to_message.message_id);if(p?.kind==='ask')return answered(c,m,p,m.reply_to_message.message_id);
+    // Ответ на любое другое сообщение бота, например на табло: новый расход. На «спасибо» и вопросы молчим
+    const rb=m.reply_to_message?.from;if(!rb?.is_bot||!sameUn(rb.username,username))return;
+    const pic=picOf(m),t=m.text||(pic?'':m.caption)||'';if(!pic&&!m.voice&&!(t&&!/\?\s*$/.test(t)&&(L.nums(L.digits(t)).length||SPENT.test(t))))return;
+    const x=pic?await readPic(c,m,pic,(m.caption||'').trim(),m.from):await getText(c,m);if(x)await process(c,m.from,x,m)}
   async function button(q){const m=q.message,u=q.from;let told=false;const tell=(text,alert)=>{told=true;return tg.call('answerCallbackQuery',{callback_query_id:q.id,...(text&&{text}),...(alert&&{show_alert:true})}).catch(()=>{})};
     try{
       if(m?.chat.type==='private'&&/^ct:/.test(q.data||''))return await dmButton(q);
