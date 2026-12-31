@@ -20,7 +20,7 @@ const log=(...a)=>console.log(new Date().toISOString(),...a);
   db.clean();setInterval(()=>db.clean(),864e5).unref();
   let offset=0,stop=false;const end=()=>{if(stop)process.exit(0);stop=true;setTimeout(()=>{db.close();process.exit(0)},3000)};process.on('SIGTERM',end);process.on('SIGINT',end);
   while(!stop)try{
-    const l=await tg.call('getUpdates',{offset,timeout:50,allowed_updates:['message','callback_query','my_chat_member']},65000);
+    const l=await tg.call('getUpdates',{offset,timeout:20,allowed_updates:['message','callback_query','my_chat_member']},30000);
     for(const u of l){offset=u.update_id+1;bot.handle(u)}
   }catch(e){if(stop)break;log('связь с Telegram:',e.message);await tg.sleep(e.code===409?15000:3000)}
 })();
