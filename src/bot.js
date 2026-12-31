@@ -260,10 +260,10 @@ module.exports=function createBot({tg,db,ask,hear,username,tz='Europe/Moscow',li
   const boardT=new Map(),boardQ=new Map(),inLine=(c,f)=>{const p=(boardQ.get(c.id)||Promise.resolve()).then(f).catch(e=>log('табло:',e.message));boardQ.set(c.id,p);return p};
   function touch(c,ms=boardMs){if(!c.board)return;clearTimeout(boardT.get(c.id));const t=setTimeout(()=>{boardT.delete(c.id);inLine(c,()=>refresh(c))},ms);t.unref();boardT.set(c.id,t)}
   async function refresh(c){const b=c.board;if(!b)return;const v=boardView(c),sig=createHash('sha1').update(v.body).digest('hex');if(b.sig===sig)return;
-    try{await edit(c,b.id,v);b.sig=sig;base.save(c)}catch(e){if(/message to edit not found|MESSAGE_ID_INVALID|message can't be edited/i.test(e.message)){const th=b.th;c.board=null;return put1(c,th)}if(e.code!==403)touch(c,Math.max(boardMs,3e4));throw e}}
-  async function put1(c,th){c.board=null;const v=boardView(c),s=await send(c,v.text,{...(th&&{message_thread_id:th}),reply_markup:{inline_keyboard:v.kb}});c.board={id:s.message_id,...(th&&{th}),sig:createHash('sha1').update(v.body).digest('hex')};base.save(c)}
+    try{await edit(c,b.id,v);b.sig=sig;base.save(c)}catch(e){if(/message to edit not found|MESSAGE_ID_INVALID|message can't be edited/i.test(e.message)){const th=b.th;log('табло: старое сообщение не нашлось, присылаю новое:',c.id,e.message);return put1(c,th)}if(e.code!==403)touch(c,Math.max(boardMs,3e4));throw e}}
+  async function put1(c,th){c.board=null;const v=boardView(c),s=await send(c,v.text,{disable_notification:true,...(th&&{message_thread_id:th}),reply_markup:{inline_keyboard:v.kb}});c.board={id:s.message_id,...(th&&{th}),sig:createHash('sha1').update(v.body).digest('hex')};base.save(c)}
   // Табло появляется после первой записи; again: прислать заново вниз чата, старое убрать
-  const place=(c,th,again)=>inLine(c,async()=>{const old=c.board;if(old&&!again)return;if(!live2(c).length&&!old)return;await put1(c,th);
+  const place=(c,th,again)=>inLine(c,async()=>{const old=c.board;if(old&&!again)return;if(!live2(c).length&&!old)return;log('табло: присылаю новое,',old?'по команде /tablo:':'первое в группе:',c.id);await put1(c,th);
     if(old)await tg.call('deleteMessage',{chat_id:c.id,message_id:old.id}).catch(()=>edit(c,old.id,{text:'Табло теперь в новом сообщении ниже.'}).catch(()=>{}))});
   for(const id of base.boards())touch(base.chat(id),boardMs*2);
 

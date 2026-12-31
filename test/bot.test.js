@@ -146,7 +146,8 @@ test('табло: проекты, встречные долги, перевод,
   // правка видна на табло; удалённое табло появляется снова; /tablo присылает новое и убирает старое
   const sent=w.sent.length;await w.tap('gleb','Изменить расход',g);const e=w.last();await w.tap('gleb','Удалить',e);await w.wait();A.match(plain(),/Баня, расходы 9 600/);A.ok(w.sent.length>sent);
   w.box.delete(b.message_id);await w.add('gleb','дрова 400 на всех, баня');await w.wait();const b2=w.board();A.ok(b2&&b2!==b);A.match(plain(),/Дрова/);
-  await w.msg('gleb','/tablo');A.ok(!w.box.has(b2.message_id));A.notEqual(w.board(),b2);w.ok()});
+  await w.msg('gleb','/tablo');A.ok(!w.box.has(b2.message_id));A.notEqual(w.board(),b2);
+  const S=w.sent.filter(([k,b])=>k==='sendMessage'&&b.chat_id===-5&&!b.ephemeral_message_parameters),B=S.filter(([,b])=>b.text.startsWith('<b>Кто кому должен'));A.equal(B.length,3);A.ok(B.every(([,b])=>b.disable_notification));A.ok(S.filter(x=>!B.includes(x)).every(([,b])=>!b.disable_notification));w.ok()});
 test('проект создаётся и пополняется в группе, без лички',async()=>{const w=world();await w.setup();const c=await w.msg('gleb','/proekt');await w.ask('gleb','Создать проект',c);A.match(w.q.text,/Глеб<\/a>, напишите название проекта/);
   const m=await w.ans('gleb','Баня: Глеб, Петя');A.match(m.text,/Проект «Баня» создан\. Участвуют: Глеб, Петя/);A.ok(!w.box.has(w.q.message_id));A.equal(w.c().prj[0].parts.length,2);A.equal(w.db.msg(-5,m.message_id).kind,'tmp');
   await w.ask('gleb','Добавить людей',await w.msg('gleb','/proekt'));A.match((await w.ans('gleb','Паша')).text,/В «Баня» участвуют: Глеб, Петя, Паша/);A.ok(!w.sent.some(([k,b])=>b.chat_id>0||b.url));w.ok()});
