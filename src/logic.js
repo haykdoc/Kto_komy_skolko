@@ -161,6 +161,12 @@ function ledger(recs,mem,cur,plan,secOf){
     else{if(r.kind==='pay')paid[s].push({from:r.from,to:r.to,amt:r.amt,ts:r.ts});for(const q of settle(nets([r],mem,cur,plan)))add(s,q)}}
   const by={};for(const s of secs)by[s]=flatten(Object.fromEntries(Object.entries(D).map(([k,d])=>[k,d[s]||0])));
   return{by,paid,from,total:flatten(Object.fromEntries(Object.entries(D).map(([k,d])=>[k,Object.values(d).reduce((a,b)=>a+b,0)])))}}
+// Чек по блюдам: eat {номер позиции: [кто ел]}, остальное на base. Скидка и расхождение с итогом делятся пропорционально
+function dishes(items,eat,base,amt){
+  const x={};items.forEach((q,i)=>{const l=eat[i]?.length?eat[i]:base;for(const p of l)x[p]=(x[p]||0)+q.amt/l.length});
+  const sum=items.reduce((a,q)=>a+q.amt,0),step=amt%100===0?100:1,o={};let left=Math.round(amt/step);if(!sum)return o;
+  const e=Object.entries(x).map(([p,v])=>{const u=v*amt/sum/step,f=Math.floor(u+1e-6);left-=f;return[p,f,u-f]}).sort((a,b)=>b[2]-a[2]);
+  e.forEach(([p,f],i)=>{const v=(f+(i<left?1:0))*step;if(v)o[p]=v});return o}
 const pairs=(recs,mem,cur,plan)=>ledger(recs,mem,cur,plan,()=>'').total;
 // Проект в сообщении: «#баня», «новый проект баня» или просто название проекта в тексте
 function project(text,prj){
@@ -259,4 +265,4 @@ function settleDraft(d,text){
   const said=nums(digits(text)).flatMap(n=>[n.v/100,n.v*10]);
   for(const q of d.items){const pay=q.paid.reduce((a,g)=>a+(g.amount||0)*(g.each&&g.names.length||1),0);if(pay&&q.amount&&!said.includes(q.amount)&&said.includes(q.amount-pay))q.amount-=pay}
   return d}
-module.exports={norm,stem,ME,PREP,ALL,who,nums,digits,parse,shares,payOf,paidSum,restOf,nets,payMap,settle,ledger,pairs,project,prjRecs,isCost,isDict,dictate,settleDraft};
+module.exports={norm,stem,ME,PREP,ALL,who,nums,digits,parse,shares,payOf,paidSum,restOf,nets,payMap,settle,ledger,pairs,dishes,project,prjRecs,isCost,isDict,dictate,settleDraft};
